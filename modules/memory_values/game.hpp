@@ -13,6 +13,7 @@
 
 #include <pausewand.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -44,6 +45,16 @@ constexpr std::uint32_t areaOf(const std::uint8_t (&bytes)[3])
 {
     return std::uint32_t{bytes[0]} << kMapShift | std::uint32_t{bytes[1]} << kColumnShift | std::uint32_t{bytes[2]} << kRowShift;
 }
+// Where a tile's own frame starts, from the map's corner along one axis: `index` its column or its row. A tile of level L
+// (the area int's last byte) is 2^L first-level tiles wide, its column and row counted in its own size, its places around
+// its middle: shifted by half its extra width.
+constexpr std::uint32_t kMostTileLevel = 4; // past it, no tile: another version of a map
+constexpr double tileStart(std::uint32_t index, std::uint32_t area, double tile)
+{
+    const double size = tile * static_cast<double>(1u << std::min(area & kByteMask, kMostTileLevel));
+    return index * size + (size - tile) / 2;
+}
+static_assert(tileStart(7, 0x0A070500, 100) == 7 * 100 && tileStart(3, 0x0A030102, 100) == 3 * 400 + 150);
 // The map's byte as the saved positions name it.
 inline std::string mapName(std::uint32_t area) { return std::format("{:02X}", area >> kMapShift); }
 
@@ -94,8 +105,10 @@ struct GameFunction {
 std::optional<GameFunction> gameFunction(const std::string& base, const xm::memory::Place& objectPointer);
 
 // Jobs on the game's own thread once the tick line's function is detoured (hookTick), else on the worker (later); those
-// the game did not take dropped (dropStaleGameJobs).
-void onGameThread(std::function<void()> job, bool always = false); // `always`: never dropped, run whenever the game takes it
+// the game did not take in time (dropStaleGameJobs) dropped and said, dropped without a word (nothing the player asked
+// for), or kept until it does.
+enum class NotTaken { Say, Drop, Keep };
+void onGameThread(std::function<void()> job, NotTaken then = NotTaken::Say);
 void dropStaleGameJobs();
 void askGame();   // the game is asked something now: left a moment to do it, the menu open or not (+menuopen lines)
 bool gameAsked(); // in that moment, or with jobs the game has not run yet

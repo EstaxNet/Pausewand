@@ -4374,6 +4374,32 @@ static void detourCallBefore()
     VirtualFree(reserved, 0, MEM_RELEASE);
 }
 
+static bool g_answer = false;
+static bool answerCall()
+{
+    beforeCall(); // the floating registers used
+    return g_answer;
+}
+
+// core/detour: answerFor runs the function as it was, or returns 1 in its place.
+static void detourAnswers()
+{
+    constexpr std::size_t kPage = 4096;
+    std::uint8_t* code = xm::detour::allocateNear(reinterpret_cast<std::uintptr_t>(&answerCall), kPage); // executable
+    CHECK(code != nullptr);
+    if (!code)
+        return;
+    writeTestFunctions(code);
+    const auto integer = reinterpret_cast<long long (*)(long long)>(code);
+    const auto floating = reinterpret_cast<float (*)(float, float)>(code + 64);
+    CHECK(xm::detour::answerFor(reinterpret_cast<std::uintptr_t>(code), answerCall).empty());
+    CHECK(xm::detour::answerFor(reinterpret_cast<std::uintptr_t>(code + 64), answerCall).empty());
+    g_answer = false;
+    CHECK(integer(41) == 42 && floating(1.0f, 2.0f) == 5.0f);
+    g_answer = true;
+    CHECK(integer(41) == 1 && reinterpret_cast<bool (*)()>(code + 64)());
+}
+
 static void* g_afterFirst = nullptr;
 static int g_afterCalls = 0;
 static void afterCall(void* first)
@@ -4780,6 +4806,38 @@ static void memoryCatalog()
           gathers->assets->gatheredBit == 0x10 && gathers->marks[0].gather && gathers->marks[0].assets.size() == 2 && gathers->marks[1].gather &&
           gathers->marks[1].assets.empty() && gathers->marks[1].objects() && !gathers->marks[2].gather);
     CHECK(!memoryLines(treasuresHead + gatherMarks) && error.contains("mark +gather: needs the assets line's gather="));
+    // Auto loot: lying things by the game's lists, plants by the +gather marks.
+    const std::string lootHead = gatherHead + gatherMarks + "base Items 48 8B 0D ?? ?? ?? ?? C7\nbase Spawn +code 48 8B C4 56 57\n"
+                                 "give Spawn Items\ntick Spawn\nitems Herbs names=10 kind=40000000 Goods\nitems \"Key things\" names=10 kind=40000000 Goods\n"
+                                 "base Take +code 48 8B C4 55 56\nbase Press +code 48 8B C4 55 57\nbase Sound 48 8B 05 ?? ?? ?? ??\n";
+    const std::string lying = "hold \"Auto loot\" near=5 loot=ground lists=18,28 node=1C,3C,4C,5C,60:20 ready=54:3 chain=C,14 quest=Key_things combat=Sound,310,8 Take Items\n",
+                      plants = "hold \"Auto loot\" near=5 loot=plants part=510 button=Press Take\n";
+    const auto loots = memoryLines(lootHead + lying + plants);
+    CHECK(loots && loots->loots.size() == 2 && loots->holds.empty());
+    if (loots && loots->loots.size() == 2) {
+        const auto &ground = loots->loots[0], &grown = loots->loots[1];
+        CHECK(ground.source == 0 && ground.within == 5 && ground.function == "Take" && ground.manager && ground.manager->base == "Items" &&
+              ground.lists == std::vector<std::uint32_t>({0x18, 0x28}) && ground.id == 0x1C && ground.area == 0x3C && ground.position == 0x4C &&
+              ground.count == 0x5C && ground.items == 0x60 && ground.itemSize == 0x20 && ground.readyAt == 0x54 && ground.readyBit == 8 &&
+              ground.chain == std::pair(0xCu, 0x14u) &&
+              ground.quest == std::vector<std::string>({"Key things"}) && ground.combat && ground.combat->hops.size() == 2);
+        CHECK(grown.source == 2 && !grown.manager && grown.part == 0x510 && grown.button == "Press" && !grown.combat);
+    }
+    for (const auto& [part, wrong] : {std::pair{"near=5", "near=0"}, std::pair{"loot=ground", "loot=plants"}, std::pair{"lists=18,28 ", ""},
+                                      std::pair{",60:20", ":20"}, std::pair{":20", ":2"}, std::pair{"54:3", "54:8"}, std::pair{"chain=C,14", "chain=C"}, std::pair{"=Sound,310,8", "=Sound"},
+                                      std::pair{"Take Items", "Take"}, std::pair{"near=5", "near=5 button=Press"}, std::pair{"near=5", "near=5 size=2"}}) {
+        std::string line = lying;
+        line.replace(line.find(part), std::string_view(part).size(), wrong);
+        CHECK(!memoryLines(lootHead + line) && error.contains("loot="));
+    }
+    CHECK(!memoryLines(lootHead + "hold A near=5 loot=plants part=510 button=Press Take Items\n") && error.contains("loot="));
+    CHECK(!memoryLines(lootHead + "hold A near=5 loot=plants part=510 button=Sound Take\n") && error.contains("is no function"));
+    std::string noGroup = lying;
+    noGroup.replace(noGroup.find("Key_things"), 10, "Others");
+    CHECK(!memoryLines(lootHead + noGroup) && error.contains("no items line Others"));
+    std::string noTick = lootHead;
+    noTick.erase(noTick.find("tick Spawn\n"), 11);
+    CHECK(!memoryLines(noTick + lying) && error.contains("needs the tick"));
     CHECK(!memoryLines(gatherHead + "mark Herbs icon=leaf +gather * OBJ012_86\n") && !memoryLines(gatherHead + "mark Herbs +gather *\n"));
     std::string halfGather = gatherHead;
     halfGather.replace(halfGather.find(" gathered=26B:4"), 15, "");
@@ -7528,6 +7586,7 @@ int main()
     memoryTexts();
     memoryArchives();
     detourCallBefore();
+    detourAnswers();
     detourCallAfter();
     red4Bindings();
     rowsSharingAField();

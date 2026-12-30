@@ -7,6 +7,7 @@
 
 #include "core/amount.hpp"
 #include "core/detour.hpp"
+#include "core/guarded.hpp"
 #include "core/i18n.hpp"
 #include "memory/landing.hpp"
 #include "memory/manifest.hpp"
@@ -51,6 +52,7 @@
 #include <utility>
 #include <vector>
 
+#include "auto_loot.hpp"
 #include "catalog.hpp"
 #include "free_camera.hpp"
 #include "marks.hpp"
@@ -81,12 +83,25 @@ struct HeldState {
 };
 std::unique_ptr<HeldState[]> g_held;
 
+// The state of the first of `lines` with that label; null when none has it.
+template <typename Line, typename State>
+State* stateNamed(const std::vector<Line>& lines, const std::unique_ptr<State[]>& states, const std::string& label)
+{
+    const auto line = std::ranges::find(lines, label, &Line::label);
+    return line != lines.end() ? &states[static_cast<std::size_t>(line - lines.begin())] : nullptr;
+}
+
+bool switchedOn(HeldState& held)
+{
+    return std::atomic_ref(held.follows ? *held.follows : held.on).load();
+}
+
 void applyHolds()
 {
     for (std::size_t i = 0; i < g_manifest->holds.size(); ++i) {
         const xm::memory::Hold& line = g_manifest->holds[i];
         HeldState& held = g_held[i];
-        const bool on = std::atomic_ref(held.follows ? *held.follows : held.on).load() && (!line.menuOpen || g_menuHolds);
+        const bool on = switchedOn(held) && (!line.menuOpen || g_menuHolds);
         xm::modules::holdAt(line, held.value, on, addressOf);
     }
 }
@@ -104,7 +119,8 @@ bool menuHoldsAt(std::uintptr_t address)
 // nothing to give back (the game moves them on from there).
 
 struct HoldMaxState {
-    bool on = false; // the menu's switch (read through atomic_ref)
+    bool on = false;              // the menu's switch (read through atomic_ref)
+    HeldState* follows = nullptr; // a hold line of the same label: its switch (a patch line's, maybe), instead
 };
 std::unique_ptr<HoldMaxState[]> g_heldMax;
 
@@ -113,7 +129,7 @@ void applyHoldMaxes()
     constexpr std::uint32_t kIntBytes = sizeof(std::int32_t);
     for (std::size_t i = 0; i < g_manifest->holdMaxes.size(); ++i) {
         const xm::memory::HoldMax& line = g_manifest->holdMaxes[i];
-        if (!std::atomic_ref(g_heldMax[i].on).load())
+        if (!(g_heldMax[i].follows ? switchedOn(*g_heldMax[i].follows) : std::atomic_ref(g_heldMax[i].on).load()))
             continue;
         const auto first = addressOf(line.place);
         if (!first)
@@ -758,17 +774,6 @@ void addWrites(const PwHost* host, PwPage* page, bool world)
 
 using SetFlagFunction = void (*)(void* manager, const std::uint32_t* flag, std::uint8_t value);
 
-// The call, an exception in it caught (no C++ object here: __try allows none).
-bool callSetFlag(SetFlagFunction function, void* manager, std::uint32_t flag)
-{
-    __try {
-        function(manager, &flag, 1);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
 void setFlags(const xm::memory::Manifest::FlagButton& button)
 {
     const auto set = gameFunction(button.function, button.manager);
@@ -776,9 +781,10 @@ void setFlags(const xm::memory::Manifest::FlagButton& button)
         xm::modules::sayNoSave();
         return;
     }
+    const auto function = reinterpret_cast<SetFlagFunction>(set->code);
     int failed = 0;
     for (const std::uint32_t flag : button.flags)
-        if (!callSetFlag(reinterpret_cast<SetFlagFunction>(set->code), set->object, flag))
+        if (!xm::guarded([&] { function(set->object, &flag, 1); }))
             ++failed;
     say(std::format("flags {}: {} set, {} calls failed", button.label, button.flags.size() - static_cast<std::size_t>(failed), failed));
     if (failed)
@@ -860,17 +866,6 @@ std::deque<TalkObjects> g_talks;
 
 using TalkDispatch = void (*)(void* talkEvent, void* event);
 
-// The call, an exception in it caught (no C++ object here: __try allows none).
-bool callTalk(TalkDispatch dispatch, void* talkEvent, void* event)
-{
-    __try {
-        dispatch(talkEvent, event);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
 void runTalk(const xm::memory::Manifest::TalkButton& button)
 {
     const std::uintptr_t code = baseNamed(button.function);
@@ -899,7 +894,7 @@ void runTalk(const xm::memory::Manifest::TalkButton& button)
         t.args[i + 1] = {arg.bits, arg.real ? kTalkFloat : kTalkInt};
     }
     t.event = {kTalkEventFunctions, t.args, static_cast<int>(std::min(button.args.size() + 1, kMostTalkArgs))};
-    const bool done = callTalk(reinterpret_cast<TalkDispatch>(code), &t.talkEvent, &t.event);
+    const bool done = xm::guarded([&] { reinterpret_cast<TalkDispatch>(code)(&t.talkEvent, &t.event); });
     say(std::format("talk {}: event {} {}", button.label, button.event, done ? "sent" : "failed"));
     if (!done)
         xm::modules::sayRefused(g_host, button.label);
@@ -964,6 +959,7 @@ void work()
         xm::modules::g_work.runAll();
         dropStaleGameJobs();
         catalog::pass();
+        autoloot::pass();
         g_menuHolds = g_host->menuOpen() && !gameAsked();
         applyHolds();
         applyHoldMaxes();
@@ -1032,6 +1028,9 @@ void addHoldMaxes(const PwHost* host, PwPage* player)
     g_heldMax = std::make_unique<HoldMaxState[]>(manifest.holdMaxes.size());
     for (std::size_t i = 0; i < manifest.holdMaxes.size(); ++i) {
         const std::string& label = manifest.holdMaxes[i].label;
+        g_heldMax[i].follows = stateNamed(manifest.holds, g_held, label);
+        if (g_heldMax[i].follows)
+            continue;
         host->toggle(player, label.c_str(), &g_heldMax[i].on);
         host->describe(player, describedOr(label, "Kept at its most while on, after each load too."));
     }
@@ -1055,8 +1054,8 @@ void addPages(const PwHost* host)
     };
     addLabelSwitches(host, patchPage, manifest.patches, g_patches.get());
     for (std::size_t i = 0; i < manifest.holds.size(); ++i)
-        if (const auto patch = std::ranges::find(manifest.patches, manifest.holds[i].label, &xm::memory::CodePatch::label); patch != manifest.patches.end())
-            g_held[i].follows = &g_patches[static_cast<std::size_t>(patch - manifest.patches.begin())].on;
+        if (StartPatchState* patch = stateNamed(manifest.patches, g_patches, manifest.holds[i].label))
+            g_held[i].follows = &patch->on;
     g_raised = std::make_unique<RaiseState[]>(manifest.raises.size());
     addLabelSwitches(host, [&](const xm::memory::Raise&) { return player; }, manifest.raises, g_raised.get());
     if (!manifest.kill.empty())
@@ -1092,6 +1091,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     addGameThreadButtons<xm::memory::Manifest::FlagButton, setFlags>(host, g_manifest->flagButtons);
     addGameThreadButtons<xm::memory::Manifest::TalkButton, runTalk>(host, g_manifest->talkButtons);
     catalog::addPages(host, saveLoaded);
+    autoloot::addPage(host, saveLoaded);
     if (g_manifest->characters) // the Overlay page; a camera line alone serves the free camera
         marks::start(host, saveLoaded, [] {
             std::vector<std::array<double, 3>> seen;

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <format>
 #include <functional>
+#include <span>
 #include <vector>
 
 namespace xm::detour {
@@ -181,9 +182,9 @@ Patched writePatch(std::uintptr_t target, const std::uint8_t* patch, std::size_t
 
 namespace {
 
-// The relay `callBefore` runs in place of the function's start: every register an argument may come in saved (rcx, rdx,
-// r8, r9, xmm0 to xmm5, and rax, r10, r11 that a stub may carry), `before` called with the stack aligned and its shadow
-// space, all put back, then the function's moved instructions (the trampoline). Little-endian x64 machine code.
+// The relay `callBefore` and `answerFor` run in place of the function's start: every register an argument may come in saved
+// (rcx, rdx, r8, r9, xmm0 to xmm5, and rax, r10, r11 that a stub may carry), ours called with the stack aligned and its
+// shadow space, all put back, then the function's moved instructions (the trampoline). Little-endian x64 machine code.
 constexpr std::uint8_t kSave[] = {
     0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, // push rax, rcx, rdx, r8, r9, r10, r11
     0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00,                       // sub rsp, 0x80 (shadow space and six xmm)
@@ -193,10 +194,10 @@ constexpr std::uint8_t kSave[] = {
     0xF3, 0x0F, 0x7F, 0x5C, 0x24, 0x50,                             // movdqu [rsp+0x50], xmm3
     0xF3, 0x0F, 0x7F, 0x64, 0x24, 0x60,                             // movdqu [rsp+0x60], xmm4
     0xF3, 0x0F, 0x7F, 0x6C, 0x24, 0x70,                             // movdqu [rsp+0x70], xmm5
-    0x48, 0xB8,                                                     // mov rax, <before> (8 bytes follow)
+    0x48, 0xB8,                                                     // mov rax, <ours> (8 bytes follow)
 };
+constexpr std::uint8_t kCall[] = {0xFF, 0xD0};                      // call rax
 constexpr std::uint8_t kRestore[] = {
-    0xFF, 0xD0,                                                     // call rax
     0xF3, 0x0F, 0x6F, 0x44, 0x24, 0x20,                             // movdqu xmm0, [rsp+0x20]
     0xF3, 0x0F, 0x6F, 0x4C, 0x24, 0x30,                             // movdqu xmm1, [rsp+0x30]
     0xF3, 0x0F, 0x6F, 0x54, 0x24, 0x40,                             // movdqu xmm2, [rsp+0x40]
@@ -206,6 +207,16 @@ constexpr std::uint8_t kRestore[] = {
     0x48, 0x81, 0xC4, 0x80, 0x00, 0x00, 0x00,                       // add rsp, 0x80
     0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x58, // pop r11, r10, r9, r8, rdx, rcx, rax
 };
+// answerFor's, between the call and the rest: an answer of true returns 1 at once, the seven registers and the room
+// dropped (0xB8).
+constexpr std::uint8_t kAnswered[] = {
+    0x84, 0xC0,                               // test al, al
+    0x74, 0x0D,                               // jz +13 (past the ret)
+    0x48, 0x81, 0xC4, 0xB8, 0x00, 0x00, 0x00, // add rsp, 0xB8
+    0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax, 1
+    0xC3,                                     // ret
+};
+static_assert(7 * 8 + 0x80 == 0xB8);
 // Entered by a call, rsp is 8 past a 16-byte boundary; seven pushes (56) make it 0 again, and 0x80 keeps it so.
 static_assert((8 + 7 * 8 + 0x80) % 16 == 0);
 
@@ -351,17 +362,30 @@ void patchToRelay(std::uintptr_t target, const Relay& relay, std::uint8_t (&patc
     std::memcpy(patch + 1, &toRelay, sizeof(toRelay));
 }
 
-std::string callBefore(std::uintptr_t target, void (*before)())
+// The stub: save, call `ours`, what is done of its answer (`answered`, maybe nothing), restore, then the trampoline.
+static std::string relayThrough(std::uintptr_t target, std::uintptr_t ours, std::span<const std::uint8_t> answered)
 {
-    // The stub: save, call `before`, restore, then the trampoline.
     return detourThrough(target, [&](std::uint8_t* stub, std::uintptr_t trampoline) {
         StubWriter writer{stub};
         writer.put(kSave, sizeof(kSave));
-        writer.address(reinterpret_cast<std::uintptr_t>(before));
+        writer.address(ours);
+        writer.put(kCall, sizeof(kCall));
+        if (!answered.empty())
+            writer.put(answered.data(), answered.size());
         writer.put(kRestore, sizeof(kRestore));
         writer.put(kJumpAbsolute, sizeof(kJumpAbsolute));
         writer.address(trampoline);
     });
+}
+
+std::string callBefore(std::uintptr_t target, void (*before)())
+{
+    return relayThrough(target, reinterpret_cast<std::uintptr_t>(before), {});
+}
+
+std::string answerFor(std::uintptr_t target, bool (*answer)())
+{
+    return relayThrough(target, reinterpret_cast<std::uintptr_t>(answer), kAnswered);
 }
 
 std::string callAfter(std::uintptr_t target, void (*after)(void* firstArgument))

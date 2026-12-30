@@ -45,6 +45,7 @@ const xm::memory::Manifest* g_manifest = nullptr;
 struct GameJob {
     std::function<void()> run;
     std::chrono::steady_clock::time_point until; // not run by then: dropped (the game no longer calls the tick)
+    NotTaken then = NotTaken::Say;
 };
 constexpr auto kGameJobLife = std::chrono::seconds(5);
 std::mutex g_gameJobsLock;
@@ -92,11 +93,12 @@ void onTick()
 // Gives the game no longer took (its tick not called: a menu, a load): dropped and said, never run on a later save.
 void dropStaleGameJobs()
 {
-    std::size_t dropped = 0;
+    std::size_t dropped = 0; // to say
     {
         const std::lock_guard lock(g_gameJobsLock);
         const auto now = std::chrono::steady_clock::now();
-        dropped = static_cast<std::size_t>(std::erase_if(g_gameJobs, [&](const GameJob& job) { return expired(job, now); }));
+        dropped = static_cast<std::size_t>(std::ranges::count_if(g_gameJobs, [&](const GameJob& job) { return expired(job, now) && job.then == NotTaken::Say; }));
+        std::erase_if(g_gameJobs, [&](const GameJob& job) { return expired(job, now); });
         if (g_gameJobs.empty())
             g_gameJobsWaiting.store(false, std::memory_order_release);
     }
@@ -113,14 +115,15 @@ bool gameAsked()
 }
 
 // Runs `job` on the game's own thread when the tick function is detoured, else on the worker.
-void onGameThread(std::function<void()> job, bool always)
+void onGameThread(std::function<void()> job, NotTaken then)
 {
     if (!g_tickHooked.load()) {
         later(std::move(job));
         return;
     }
+    using Clock = std::chrono::steady_clock;
     const std::lock_guard lock(g_gameJobsLock);
-    g_gameJobs.push_back({std::move(job), always ? std::chrono::steady_clock::time_point::max() : std::chrono::steady_clock::now() + kGameJobLife});
+    g_gameJobs.push_back({std::move(job), then == NotTaken::Keep ? Clock::time_point::max() : Clock::now() + kGameJobLife, then});
     g_gameJobsWaiting.store(true, std::memory_order_release);
 }
 

@@ -326,6 +326,28 @@ struct Hold {
     bool autoLoot() const { return !loot.empty() || !type.empty(); }
 };
 
+// A hold with near= and loot=: what auto loot takes from one source, by calling the game's own function on its thread.
+// Lying things: nodes of the game's lists, each with its number (what the function is given after `manager`'s object),
+// where it lies and its items. Plants (`part`): the objects a +gather mark finds, the function given that part of them
+// while `button` (the game's "was it pressed?") is answered yes.
+struct Loot {
+    std::string label;
+    std::size_t source = 0;       // xm::loot::kSources
+    float within = 0;             // near=: metres, until the player says otherwise
+    std::string function;         // a +code base
+    std::vector<std::string> quest; // quest=: the items lines' groups left as quest items
+    std::optional<Place> combat;  // combat=: a byte not 0 in a fight
+    std::optional<Place> manager; // none for plants
+    std::vector<std::uint32_t> lists; // in the manager's object: each list's first node, a node starting with the next one's
+    std::uint32_t id = 0, area = 0, position = 0, count = 0, items = 0, itemSize = 0; // in a node; an entry starts with its item's id
+    // chain=: the node before and the one after of those taken together, each a pointer; none without.
+    std::optional<std::pair<std::uint32_t, std::uint32_t>> chain;
+    std::uint32_t readyAt = 0;    // ready=: the byte and the mask of its bit set when it can be taken
+    std::uint8_t readyBit = 0;
+    std::uint32_t part = 0;
+    std::string button;           // a +code base
+};
+
 // A holdmax line: ints in a row kept at their most, each one's read `max` bytes further.
 struct HoldMax {
     std::string label;
@@ -598,6 +620,7 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<Base> bases;
     std::vector<Hold> holds;
     std::vector<HoldMax> holdMaxes; // holdmax lines
+    std::vector<Loot> loots;         // hold lines with near=: the Auto loot page
     std::vector<Regen> regens;       // regen lines
     std::vector<CodePatch> patches; // patch lines
     std::vector<Show> shows;

@@ -8,6 +8,8 @@
 
 #include <windows.h>
 
+#include <type_traits>
+
 namespace xm {
 
 // `call(context)`; false when it faulted. Apart: __try takes no objects to unwind.
@@ -23,9 +25,9 @@ inline bool guardedCall(void (*call)(void*), void* context)
 
 // `work()`; false when it faulted.
 template <typename Work>
-bool guarded(Work& work)
+bool guarded(Work&& work)
 {
-    return guardedCall([](void* context) { (*static_cast<Work*>(context))(); }, &work);
+    return guardedCall([](void* context) { (*static_cast<std::remove_reference_t<Work>*>(context))(); }, &work);
 }
 
 } // namespace xm

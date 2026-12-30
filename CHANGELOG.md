@@ -17,6 +17,7 @@ date; until then, everything is under "Unreleased".
 - Chrome kit: a game's own auto loot follows the tab's choices (`hold` with `loot=` or `type=`).
 - Unreal kit: auto loot takes item by item (`each` with `loot=`), things lying around as well as what chests, bodies and bags hold, their list kept in a field or answered by a function (`open=`, `with=`, `{item>...}`).
 - CryEngine kit: auto loot takes item by item (`hold` with `loot=`).
+- Memory kit: auto loot takes what lies around and what can be gathered (`hold` with `near=` and `loot=`).
 
 ### Changed
 
@@ -33,6 +34,8 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: held values and the inventory no longer stay off for the whole session when the game is slow to start.
 - Map tab: a click made while the map loads no longer moves the view afterwards.
 - Memory kit: the Map tab says "Not available" when the game's archives cannot be opened, instead of loading for ever.
+- Memory kit: things placed on a map's larger tiles are at their right place on the overlay, instead of missing.
+- Memory kit: a `hold ... max=` line takes the switch of a `hold` line of the same label, so that one switch does both.
 - Log: a drawing error that lasts, or a value that cannot be read, is written once instead of at each try.
 - The menu no longer fails with a program that copies the graphics library's functions after the menu has hooked them.
 - CryEngine kit: flying and the free camera no longer bring the character or the view back where they were before a load within the same region.

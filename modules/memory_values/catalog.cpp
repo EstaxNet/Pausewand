@@ -6,7 +6,9 @@
 // with no names to read.
 
 #include "core/detour.hpp"
+#include "core/guarded.hpp"
 #include "core/i18n.hpp"
+#include "core/read_number.hpp"
 #include "core/utf16_text.hpp"
 #include "memory/manifest.hpp"
 #include "memory/texts.hpp"
@@ -352,18 +354,6 @@ struct GiveRequest {
 };
 using GiveFunction = void (*)(void* manager, GiveRequest* request, std::uint32_t* out, std::uint32_t zero);
 
-// The call, an exception in it caught (no C++ object here: __try allows none).
-bool callGive(GiveFunction function, void* manager, GiveRequest* request)
-{
-    std::uint32_t out = 0;
-    __try {
-        function(manager, request, &out, 0);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
 // `n` of `item` given through the game's function, said on screen.
 void giveOne(GiveFunction function, void* manager, const Item& item, std::uint32_t n)
 {
@@ -373,7 +363,8 @@ void giveOne(GiveFunction function, void* manager, const Item& item, std::uint32
     // limit, said on screen by the game) from a give; only on the game's thread, where the give is done when the
     // call returns (from the worker the game may finish it later).
     const auto before = tickHooked() ? heldQuantity(item.id) : std::nullopt;
-    const bool called = callGive(function, manager, &request);
+    std::uint32_t out = 0;
+    const bool called = xm::guarded([&] { function(manager, &request, &out, 0); });
     const auto after = called && before ? heldQuantity(item.id) : std::nullopt;
     if (called && before && after && *after == *before) {
         say(std::format("give: the game refused {:08X} x{} (its limit)", item.id, n));
@@ -635,7 +626,7 @@ void summonFoe(const Summonable& through)
         onGameThread([summon] {
             if (summon == g_foeSummons)
                 giveFoeBack();
-        }, true); // after a load too: the row would stay the foe's
+        }, NotTaken::Keep); // after a load too: the row would stay the foe's
     }).detach();
 }
 
@@ -773,6 +764,16 @@ xm::modules::GridRefresh g_carriedRefresh;          // read again while the page
 constexpr std::uint32_t kMostEntries = 20000;       // more is no inventory: a wrong count
 constexpr std::uint32_t kNoItem = 0xFFFFFFFF;       // an empty entry's item
 
+// The kind added to an item's row id: the largest of the items lines' not above it.
+std::uint32_t kindUnder(std::uint32_t id)
+{
+    std::uint32_t kind = 0;
+    for (const xm::memory::ItemGroup& group : g_manifest->items)
+        if (group.kind <= id)
+            kind = std::max(kind, group.kind);
+    return kind;
+}
+
 // An item carried, named: its id among the named rows, else the one `levels` below it with its level ("Dague +3"); its
 // group the items line keeping it, none when none does.
 std::optional<Item> carriedItem(const std::unordered_map<std::uint32_t, Item>& names, std::uint32_t id, std::uint32_t levels)
@@ -781,12 +782,7 @@ std::optional<Item> carriedItem(const std::unordered_map<std::uint32_t, Item>& n
         return found->second;
     if (!levels)
         return std::nullopt;
-    // The level counts in the row's id, not the kind added to it: that kind the largest of the items lines' not above it.
-    std::uint32_t kind = 0;
-    for (const xm::memory::ItemGroup& group : g_manifest->items)
-        if (group.kind <= id)
-            kind = std::max(kind, group.kind);
-    const std::uint32_t level = (id - kind) % levels;
+    const std::uint32_t level = (id - kindUnder(id)) % levels; // it counts in the row's id, not the kind added to it
     const auto found = names.find(id - level);
     if (found == names.end())
         return std::nullopt;
@@ -927,31 +923,86 @@ void hookSummonKeep()
     say(failed.empty() ? "summonkeep " + name + " detoured" : "summonkeep " + name + " not detoured (summons not kept): " + failed);
 }
 
-// The catalog's item named by `textCategory` and its row's id (without its upgrade level, then its affinity, as a lot
-// gives it); none when no line names it or before the catalog is read.
-std::optional<Item> itemNamed(int textCategory, std::int32_t id)
+// The items named, null before the catalog is read.
+Names currentNames()
 {
-    Names names;
-    {
-        std::lock_guard lock(g_itemsLock);
-        names = g_names;
-    }
-    if (!names || id <= 0)
-        return std::nullopt;
-    for (const xm::memory::ItemGroup& group : g_manifest->items) {
-        if (group.names.empty() || group.names.front() != textCategory)
-            continue;
-        for (const std::int32_t tried : itemIdsTried(id))
-            if (const auto found = names->find(group.kind + static_cast<std::uint32_t>(tried)); found != names->end())
-                return found->second;
-    }
-    return std::nullopt;
+    std::lock_guard lock(g_itemsLock);
+    return g_names;
 }
 
-std::string itemPictureKey(int textCategory, std::int32_t id)
+// That kind's item named by its row's id (without its upgrade level, then its affinity, as a lot gives it); null when no
+// line names it.
+const Item* rowNamed(const Names& names, std::uint32_t kind, std::int32_t id)
 {
-    const auto item = itemNamed(textCategory, id);
-    return item ? pictureKey(*item) : std::string();
+    if (id > 0)
+        for (const std::int32_t tried : itemIdsTried(id))
+            if (const auto found = names->find(kind + static_cast<std::uint32_t>(tried)); found != names->end())
+                return &found->second;
+    return nullptr;
+}
+
+// That item of a lot among `names`; null when no line names it or before the catalog is read.
+const Item* itemNamed(const Names& names, const LotItem& wanted)
+{
+    if (names)
+        for (const xm::memory::ItemGroup& group : g_manifest->items)
+            if (!group.names.empty() && group.names.front() == wanted.category)
+                if (const Item* item = rowNamed(names, group.kind, wanted.id))
+                    return item;
+    return nullptr;
+}
+
+// A field's text (fieldText) as a number; none for "".
+std::optional<float> fieldNumber(const std::string& text)
+{
+    float value = 0;
+    return xm::readNumber(text, value) ? std::optional(value) : std::nullopt;
+}
+
+// An item's group; a variant's (an infused weapon: named, but left out by its line's id%) is its plain row's.
+std::string groupOf(const Names& names, const Item& item)
+{
+    if (!item.group.empty())
+        return item.group;
+    const Item* plain = rowNamed(names, item.id - static_cast<std::uint32_t>(item.row), static_cast<std::int32_t>(item.row - item.row % kAffinityIds));
+    const auto line = plain ? std::ranges::find(g_manifest->items, plain->group, &xm::memory::ItemGroup::group) : g_manifest->items.end();
+    const bool byId = line != g_manifest->items.end() &&
+                      std::ranges::contains(line->filters, xm::memory::ItemFilter::Field::IdModulo, &xm::memory::ItemFilter::field);
+    return byId ? plain->group : std::string{};
+}
+
+Known knownOf(const Names& names, const Item& item)
+{
+    return {groupOf(names, item), fieldNumber(item.value), fieldNumber(item.weight)};
+}
+
+std::optional<Known> known(std::uint32_t item)
+{
+    const Names names = currentNames();
+    if (!names)
+        return std::nullopt;
+    const std::uint32_t kind = kindUnder(item);
+    const Item* found = rowNamed(names, kind, static_cast<std::int32_t>(item - kind));
+    return found ? std::optional(knownOf(names, *found)) : std::nullopt;
+}
+
+std::optional<Known> known(const LotItem& item)
+{
+    const Names names = currentNames();
+    const Item* found = itemNamed(names, item);
+    return found ? std::optional(knownOf(names, *found)) : std::nullopt;
+}
+
+bool isRead()
+{
+    return currentNames() != nullptr;
+}
+
+std::string itemPictureKey(const LotItem& item)
+{
+    const Names names = currentNames();
+    const Item* found = itemNamed(names, item);
+    return found ? pictureKey(*found) : std::string();
 }
 
 void* itemPicture(const std::string& key)
@@ -959,10 +1010,11 @@ void* itemPicture(const std::string& key)
     return g_pictures.picture(g_host, key);
 }
 
-std::string itemGroup(int textCategory, std::int32_t id)
+std::string itemGroup(const LotItem& item)
 {
-    const auto item = itemNamed(textCategory, id);
-    return item ? item->group : std::string();
+    const Names names = currentNames();
+    const Item* found = itemNamed(names, item);
+    return found ? found->group : std::string();
 }
 
 void pass()

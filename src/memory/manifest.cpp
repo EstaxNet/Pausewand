@@ -765,6 +765,31 @@ std::string overlayError(const Manifest& manifest)
     return {};
 }
 
+// Whether that base is one of data, where a function (+code) is wanted; one no line gives is told apart (placeBases).
+bool notCode(const Manifest& manifest, const std::string& name)
+{
+    const auto function = std::ranges::find(manifest.bases, name, &Base::name);
+    return function != manifest.bases.end() && !function->code;
+}
+
+// What the hold lines with loot= need of the others; "" when they hold.
+std::string lootError(const Manifest& manifest)
+{
+    for (const Loot& loot : manifest.loots) {
+        for (const std::string& name : {loot.function, loot.button})
+            if (!name.empty() && notCode(manifest, name))
+                return std::format("hold {} loot=: base {} is no function (+code)", loot.label, name);
+        for (const std::string& group : loot.quest)
+            if (!std::ranges::contains(manifest.items, group, &ItemGroup::group))
+                return std::format("hold {} quest=: no items line {}", loot.label, group);
+        if (manifest.tick.empty() || !manifest.catalog() || !manifest.tile || !manifest.located || !manifest.position)
+            return "hold loot=: needs the tick and items lines, an area line with tile=, position and located lines";
+        if (!loot.manager && std::ranges::none_of(manifest.marks, &MarkLine::gather))
+            return "hold loot=plants: needs the +gather marks (the plants not gathered yet)";
+    }
+    return {};
+}
+
 // What the summon, summonkeep and unsummon lines need of the others; "" when they hold.
 std::string summonError(const Manifest& manifest)
 {
@@ -1012,6 +1037,82 @@ std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::str
         return std::nullopt;
     }
     return hold;
+}
+
+constexpr std::string_view kLootUsage =
+    "hold <label> near=<metres> loot=<ground|bodies|chests> lists=<hex>,... node=<id>,<area>,<position>,<count>,<items>:<size> ready=<hex>:<bit> "
+    "[chain=<before>,<after>] [quest=<group>,...] [combat=<base>,<hex>,...] <function> <manager's place>, or loot=plants part=<hex> button=<function> <function>";
+
+// A "<base>,<hop>,<hop>..." option; none when it does not read.
+static std::optional<Place> placeOption(const std::string& text)
+{
+    const auto path = splitAt(text, ',');
+    auto place = path ? hopsOf(path->second) : std::nullopt;
+    if (place)
+        place->base = path->first;
+    return place;
+}
+
+// Where a lying thing's node holds what (lists=, node=, ready= and chain=); false when one does not read.
+static bool lootNode(const syntax::Row& row, Loot& loot)
+{
+    const auto lists = hopsOf(row.option("lists"));
+    const auto node = splitAt(row.option("node"), ':'), ready = splitAt(row.option("ready"), ':');
+    const auto fields = node ? hopsOf(node->first) : std::nullopt;
+    const auto size = node ? wholeNumber<std::uint32_t>(node->second, 16) : std::nullopt;
+    const auto readyAt = ready ? wholeNumber<std::uint32_t>(ready->first, 16) : std::nullopt;
+    const auto mask = ready ? bitMask(ready->second) : std::nullopt;
+    constexpr std::size_t kFields = 5; // id, area, position, count, items
+    if (!lists || !fields || fields->hops.size() != kFields || !size || *size < sizeof(std::uint32_t) || !readyAt || !mask)
+        return false;
+    loot.lists = lists->hops;
+    loot.id = fields->hops[0], loot.area = fields->hops[1], loot.position = fields->hops[2], loot.count = fields->hops[3], loot.items = fields->hops[4];
+    loot.itemSize = *size, loot.readyAt = *readyAt, loot.readyBit = *mask;
+    if (const std::string chain = row.option("chain"); !chain.empty()) {
+        const auto ends = hopsOf(chain);
+        if (!ends || ends->hops.size() != 2)
+            return false;
+        loot.chain = {ends->hops[0], ends->hops[1]};
+    }
+    return true;
+}
+
+// A hold with near=, on the Auto loot page; none when it does not read.
+std::optional<Loot> lootOf(const syntax::Row& row, std::string& why)
+{
+    if (row.page == syntax::Page::World ||
+        !syntax::onlyKnown(row, {"near", "loot", "lists", "node", "ready", "chain", "quest", "combat", "part", "button"}, {}, why))
+        return std::nullopt;
+    Loot loot{.label = row.label};
+    const auto source = loot::sourceNamed(row.option("loot"));
+    std::vector<std::string> words = syntax::wordsOf(row.payload);
+    if (!source || !readNumber(row.option("near"), loot.within) || !std::isfinite(loot.within) || loot.within <= 0 || words.empty())
+        return std::nullopt;
+    loot.source = *source;
+    loot.function = words.front();
+    words.erase(words.begin());
+    if (const std::string combat = row.option("combat"); !combat.empty() && !(loot.combat = placeOption(combat)))
+        return std::nullopt;
+    if (const std::string quest = row.option("quest"); !quest.empty()) {
+        const auto groups = syntax::commaParts(quest);
+        if (!groups)
+            return std::nullopt;
+        for (const std::string_view group : *groups)
+            std::ranges::replace(loot.quest.emplace_back(group), '_', ' ');
+    }
+    const bool plants = loot::kSources[loot.source].word == "plants";
+    const bool lying = std::ranges::any_of(std::array{"lists", "node", "ready", "chain"}, [&](const char* option) { return !row.option(option).empty(); });
+    const bool grown = !row.option("part").empty() || !row.option("button").empty();
+    if (plants) {
+        const auto part = wholeNumber<std::uint32_t>(row.option("part"), 16);
+        loot.button = row.option("button");
+        if (lying || !part || loot.button.empty() || !words.empty())
+            return std::nullopt;
+        loot.part = *part;
+        return loot;
+    }
+    loot.manager = placeOf(words);
+    return !grown && loot.manager && lootNode(row, loot) ? std::optional(std::move(loot)) : std::nullopt;
 }
 
 std::optional<Show> showOf(const std::string& rest, std::string& usage, std::string& why)
@@ -1794,20 +1895,18 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return overlap;
     if ((!manifest.flagButtons.empty() || !manifest.talkButtons.empty()) && manifest.tick.empty())
         return "flags and talk lines need a tick line (the game's function called on its thread, never beside it)";
-    const auto notCode = [&](const std::string& name) {
-        const auto function = std::ranges::find(manifest.bases, name, &Base::name);
-        return function != manifest.bases.end() && !function->code;
-    };
     for (const Manifest::FlagButton& button : manifest.flagButtons)
-        if (notCode(button.function))
+        if (notCode(manifest, button.function))
             return std::format("flags {}: base {} is no function (+code)", button.label, button.function);
     if (!manifest.talkHandle && std::ranges::any_of(manifest.talkButtons, &Manifest::TalkButton::player))
         return "talk lines with +player need a talkhandle line (where the player's handle is)";
     for (const Manifest::TalkButton& button : manifest.talkButtons)
-        if (notCode(button.function))
+        if (notCode(manifest, button.function))
             return std::format("talk {}: base {} is no function (+code)", button.label, button.function);
     if (std::string overlay = overlayError(manifest); !overlay.empty())
         return overlay;
+    if (std::string loot = lootError(manifest); !loot.empty())
+        return loot;
     if (std::string summon = summonError(manifest); !summon.empty())
         return summon;
     if (!manifest.worldMaps.empty() && (manifest.archives.empty() || !manifest.params || !manifest.eventFlags || !manifest.tile))
@@ -2009,7 +2108,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad(std::string(kBaseUsage));
             manifest.bases.push_back(std::move(*base));
         } else if (const auto special = key == "hold" ? syntax::row(rest, syntax::Pages::PlayerOrWorld, why) : std::nullopt;
-                   special && (special->options.contains("regen") || special->options.contains("max") || special->options.contains("count"))) {
+                   special && special->options.contains("near")) {
+            auto loot = lootOf(*special, why);
+            if (!loot)
+                return bad(std::string(kLootUsage));
+            placeBases.emplace_back(line.number, loot->function);
+            if (loot->combat)
+                placeBases.emplace_back(line.number, loot->combat->base);
+            placeBases.emplace_back(line.number, loot->manager ? loot->manager->base : loot->button);
+            manifest.loots.push_back(std::move(*loot));
+        } else if (special && (special->options.contains("regen") || special->options.contains("max") || special->options.contains("count"))) {
             // A hold with regen= (an int raised toward its most), or with max= and count= (ints held at their most).
             if (special->options.contains("regen")) {
                 auto regen = regenOf(*special, why);
@@ -2075,13 +2183,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::vector<std::string> words = syntax::wordsOf(rest);
             if (std::string said; key == "area" && !takeTile(words, manifest, said))
                 return bad(said);
-            const auto optionPlace = [&](const std::string& text) { // "<base>,<hop>,<hop>..."
-                const auto path = splitAt(text, ',');
-                auto place = path ? hopsOf(path->second) : std::nullopt;
-                if (place) {
-                    place->base = path->first;
-                    placeBases.emplace_back(line.number, path->first);
-                }
+            const auto optionPlace = [&](const std::string& text) {
+                auto place = placeOption(text);
+                if (place)
+                    placeBases.emplace_back(line.number, place->base);
                 return place;
             };
             const auto mount = key == "position" ? takeOption(words, "mount") : std::nullopt;

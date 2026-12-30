@@ -192,12 +192,8 @@ std::optional<Framed> framed(const Where& place, const std::vector<Conversion>& 
     constexpr int kMostHops = 3;
     const std::uint32_t map = place.area >> kMapShift;
     if (std::ranges::any_of(g_maps, [&](const auto& layer) { return layer->line->area == map; })) { // a frame itself
-        // A tile of level L (the area's last byte: m60_XX_YY_01, _02) is 2^L tiles wide, its column and row counted in
-        // its own size, its place around its middle: shifted by half its extra width from a first-level tile's.
-        const double size = g_manifest->tile * static_cast<double>(1u << std::min(place.area & kByteMask, 4u));
-        const double shift = (size - g_manifest->tile) / 2;
-        return Framed{map, place.x + columnOf(place.area) * size + shift, place.y,
-                      place.z + rowOf(place.area) * size + shift, hops == 0};
+        return Framed{map, place.x + tileStart(columnOf(place.area), place.area, g_manifest->tile), place.y,
+                      place.z + tileStart(rowOf(place.area), place.area, g_manifest->tile), hops == 0};
     }
     if (hops >= kMostHops)
         return std::nullopt;
@@ -390,10 +386,10 @@ void treasurePlaces(const std::vector<Conversion>& conversions, Placed& placed, 
         const auto taken = at.mark && at.mark->flag != 0 ? marks::flagSet(at.mark->flag) : std::nullopt;
         if (!taken)
             continue; // no mark takes it, no flag, or its flag unread
-        if (at.picture.empty() && at.mark->itemCategory >= 0)
-            at.picture = catalog::itemPictureKey(at.mark->itemCategory, at.mark->itemId);
-        if (!at.groupKind && at.mark->everyTreasure && at.mark->itemCategory >= 0) // its items line's kind, rather than "any"
-            if (const auto kind = g_groupKinds.find(catalog::itemGroup(at.mark->itemCategory, at.mark->itemId)); kind != g_groupKinds.end())
+        if (at.picture.empty() && at.mark->item.category >= 0)
+            at.picture = catalog::itemPictureKey(at.mark->item);
+        if (!at.groupKind && at.mark->everyTreasure && at.mark->item.category >= 0) // its items line's kind, rather than "any"
+            if (const auto kind = g_groupKinds.find(catalog::itemGroup(at.mark->item)); kind != g_groupKinds.end())
                 at.groupKind = kind->second;
         const auto& [x, y, z] = at.treasure.position;
         mappage::Place made{{}, 0, 0, 0, false, at.mark->name.empty() ? xm::tr(g_manifest->marks[at.mark->line].label.c_str()) : at.mark->name,

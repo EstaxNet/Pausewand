@@ -12,7 +12,6 @@
 #include <pausewand.h>
 
 #include <algorithm>
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>

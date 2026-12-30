@@ -6,6 +6,8 @@
 // The memory_values module's Overlay page (camera, characters and mark lines): markers over the characters around the
 // player, drawn by the page every engine's module shares (modules/common/overlay).
 
+#include "catalog.hpp"
+
 #include <cstddef>
 #include <array>
 #include <cstdint>
@@ -55,10 +57,29 @@ struct TreasureMark {
     std::size_t line = 0;
     std::uint32_t flag = 0;
     std::string name; // its lot's first item's, in the game's language (the treasures line's names=); "" without
-    int itemCategory = -1;      // that item's text category (names=), -1 without
-    std::int32_t itemId = 0;    // its id in the lot
+    catalog::LotItem item;      // that item
     bool everyTreasure = false; // the mark takes any treasure (no names, no filters): a catch-all
 };
 std::optional<TreasureMark> treasureMark(const std::string& part, std::uint32_t lot);
+
+// Where the character stands: its area int, and its place in the area's frame; none when they do not read. The worker's,
+// as below.
+struct Standing {
+    std::uint32_t area = 0;
+    std::array<float, 3> at{};
+};
+std::optional<Standing> standing();
+// How far from there a place of that map (an area int) lies, in metres, `local` in the map's own frame; none on another map.
+std::optional<double> metresFrom(const Standing& own, std::uint32_t map, const std::array<float, 3>& local);
+
+// The things the +gather marks find within `range` metres of the character, not gathered yet: the game's object, and its
+// lot's first item.
+struct Plant {
+    std::uintptr_t object = 0;
+    catalog::LotItem item;
+};
+std::vector<Plant> plantsNear(double range);
+// Whether that object, still there, is still to gather. Any thread.
+bool toGather(std::uintptr_t object);
 
 } // namespace marks

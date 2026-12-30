@@ -222,6 +222,7 @@ struct Asset {
     std::uintptr_t id = 0;
     std::uintptr_t data = 0; // a +table mark's row: its data
     std::string name = {};   // a +gather mark's: what it gives, in the game's language; a rows= mark's row's
+    catalog::LotItem item = {}; // a thing to gather: its lot's first item
     std::optional<bool> done = {}; // a rows= mark's row: whether its flag is set, none when it does not read
 };
 std::mutex g_assetsLock;
@@ -459,8 +460,7 @@ void nameLot(std::uintptr_t row, TreasureMark& mark)
     const auto category = kind ? std::ranges::find(line.itemTexts, std::uint32_t{*kind}, &std::pair<std::uint32_t, int>::first) : line.itemTexts.end();
     if (!id || *id <= 0 || category == line.itemTexts.end())
         return;
-    mark.itemCategory = category->second;
-    mark.itemId = *id;
+    mark.item = {category->second, *id};
     const Texts& texts = keptTexts(category->second);
     for (const std::int32_t tried : itemIdsTried(*id))
         if (const auto found = texts.find(tried); found != texts.end() && !xm::memory::unnamed(found->second)) {
@@ -471,7 +471,7 @@ void nameLot(std::uintptr_t row, TreasureMark& mark)
 
 // What each model of the objects' table gives when gathered (the assets line's gather=), named, by its row; empty until
 // the game has the tables and texts. The game's models giving an unnamed item: none is placed for the player.
-std::unordered_map<std::uint64_t, std::string> g_gatherings; // under g_assetsLock
+std::unordered_map<std::uint64_t, TreasureMark> g_gatherings; // under g_assetsLock
 
 // They are read, unless they were (under g_assetsLock): asked once a reading of the objects, it goes through whole tables.
 void readGatherings()
@@ -486,21 +486,18 @@ void readGatherings()
         if (row != g_lots.end())
             nameLot(row->second, given);
         if (!given.name.empty())
-            g_gatherings.emplace(id, std::move(given.name));
+            g_gatherings.emplace(id, std::move(given));
     }
 }
 
-// What `object`, so named, gives when gathered; "" when it gives nothing, or no more.
-std::string gatheringOf(const std::string& name, std::uintptr_t object)
+// What `object`, so named, gives when gathered; null when it gives nothing, or no more.
+const TreasureMark* gatheringOf(const std::string& name, std::uintptr_t object)
 {
     if (g_gatherings.empty())
-        return {}; // no +gather mark, or not read yet
+        return nullptr; // no +gather mark, or not read yet
     const auto model = xm::memory::modelRow(name);
     const auto found = model ? g_gatherings.find(*model) : g_gatherings.end();
-    if (found == g_gatherings.end())
-        return {};
-    const auto state = readAs<std::uint8_t>(object + g_manifest->assets->gatheredAt);
-    return state && (*state & g_manifest->assets->gatheredBit) == 0 ? found->second : std::string{};
+    return found != g_gatherings.end() && toGather(object) ? &found->second : nullptr;
 }
 
 // One map's objects, each one an asset mark asks for added to its line's list, and each treasure not taken to the
@@ -522,7 +519,7 @@ void readMapObjects(std::uint32_t map, std::uintptr_t value, std::vector<std::ve
         if (name.empty())
             continue;
         const auto treasure = left.find(*part); // its lot's row when it is a treasure not taken
-        const std::string gathering = gatheringOf(name, *object);
+        const TreasureMark* gathering = gatheringOf(name, *object);
         bool given = false; // a treasure goes to one mark only, a thing to gather too
         for (std::size_t i = 0; i < g_manifest->marks.size(); ++i) {
             const xm::memory::MarkLine& mark = g_manifest->marks[i];
@@ -533,12 +530,14 @@ void readMapObjects(std::uint32_t map, std::uintptr_t value, std::vector<std::ve
                 continue;
             if (mark.treasure && (treasure == left.end() || !kept(treasure->second, mark)))
                 continue;
-            if (mark.gather && gathering.empty())
+            if (mark.gather && !gathering)
                 continue;
             given = given || once;
             Asset asset{map, {}, *object};
-            if (mark.gather)
-                asset.name = gathering;
+            if (mark.gather) {
+                asset.name = gathering->name;
+                asset.item = gathering->item;
+            }
             if (readBytes(*part + line.position, asset.local.data(), sizeof(asset.local)))
                 out[i].push_back(asset);
         }
@@ -624,20 +623,19 @@ std::vector<std::vector<Asset>> readAssets()
     return out;
 }
 
-// A tile's frame turned into its map's: the tile's corner (its column and row times the tile's size) added.
+// A tile's frame turned into its map's.
 Point3 fromCorner(std::uint32_t map, const Point3& local)
 {
-    const float size = static_cast<float>(g_manifest->tile);
-    return Point3{local[0] + static_cast<float>(columnOf(map)) * size, local[1],
-                  local[2] + static_cast<float>(rowOf(map)) * size};
+    return Point3{local[0] + static_cast<float>(tileStart(columnOf(map), map, g_manifest->tile)), local[1],
+                  local[2] + static_cast<float>(tileStart(rowOf(map), map, g_manifest->tile))};
 }
 
-// A map's frame turned into the area's (the tile's corner added); none when it is another map, or a part of a tile
-// (a coarser one) other than the character's own map.
+// A map's frame turned into the area's (its tile's start added, of any level); none when it is another map, or no tile
+// (another version of a map) other than the character's own.
 std::optional<Point3> inArea(std::uint32_t map, const Point3& local, std::uint32_t characterMap)
 {
     const bool sameMap = (map >> kMapShift) == (characterMap >> kMapShift);
-    const bool bothTiles = (map & kByteMask) == 0 && (characterMap & kByteMask) == 0; // part 0: the tile itself
+    const bool bothTiles = (map & kByteMask) <= kMostTileLevel && (characterMap & kByteMask) <= kMostTileLevel;
     if (map != characterMap && !(sameMap && bothTiles))
         return std::nullopt;
     return fromCorner(map, local);
@@ -657,6 +655,16 @@ std::optional<overlay::Point> pointWithin(const Point3& place, const double* eye
     return point;
 }
 
+// The asset marks' objects, read again when the last reading is old (under g_assetsLock).
+const std::vector<std::vector<Asset>>& currentAssets()
+{
+    if (g_assets.empty() || std::chrono::steady_clock::now() - g_assetsRead > kAssetsEvery) {
+        g_assets = readAssets();
+        g_assetsRead = std::chrono::steady_clock::now();
+    }
+    return g_assets;
+}
+
 // The asset mark's objects within range, placed in the character's frame: its position plus how far each lies from
 // where it stands in the area's frame.
 bool assetPoints(std::size_t line, double range, const double* eye, std::vector<overlay::Point>& found, std::string& error)
@@ -664,27 +672,22 @@ bool assetPoints(std::size_t line, double range, const double* eye, std::vector<
     std::vector<Asset> assets;
     {
         std::lock_guard lock(g_assetsLock);
-        if (g_assets.empty() || std::chrono::steady_clock::now() - g_assetsRead > kAssetsEvery) {
-            g_assets = readAssets();
-            g_assetsRead = std::chrono::steady_clock::now();
-        }
-        assets = g_assets[line];
+        assets = currentAssets()[line];
     }
-    const auto area = valueAt(*g_manifest->area, xm::memory::Kind::Int);
-    const auto position = addressOf(*g_manifest->position), located = addressOf(*g_manifest->located);
-    Point3 moved{}, here{};
-    if (!area || !position || !located || !readBytes(*position, moved.data(), sizeof(moved)) || !readBytes(*located, here.data(), sizeof(here))) {
+    const auto position = addressOf(*g_manifest->position);
+    const auto own = standing();
+    Point3 moved{};
+    if (!own || !position || !readBytes(*position, moved.data(), sizeof(moved))) {
         error = "assets: where the character stands could not be read";
         return false;
     }
-    const Point3 own = *inArea(*area, here, *area); // its own map is always in the area's frame
     for (const Asset& asset : assets) {
-        const auto at = inArea(asset.map, asset.local, *area);
+        const auto at = inArea(asset.map, asset.local, own->area);
         if (!at)
             continue;
         Point3 place{};
         for (std::size_t i = 0; i < kAxes; ++i)
-            place[i] = moved[i] + ((*at)[i] - own[i]);
+            place[i] = moved[i] + ((*at)[i] - own->at[i]);
         if (auto point = pointWithin(place, eye, range, line, asset.id)) {
             point->bar = -1.0f;
             point->title = asset.name;
@@ -776,6 +779,46 @@ void killNearby()
 std::optional<bool> flagSet(std::uint32_t flag)
 {
     return g_manifest->eventFlags ? eventFlag(flag) : std::nullopt;
+}
+
+std::optional<Standing> standing()
+{
+    const auto area = valueAt(*g_manifest->area, xm::memory::Kind::Int);
+    const auto located = addressOf(*g_manifest->located);
+    Point3 here{};
+    if (!area || !located || !readBytes(*located, here.data(), sizeof(here)))
+        return std::nullopt;
+    return Standing{*area, *inArea(*area, here, *area)}; // its own map is always in the area's frame
+}
+
+std::optional<double> metresFrom(const Standing& own, std::uint32_t map, const Point3& local)
+{
+    const auto at = inArea(map, local, own.area);
+    return at ? std::optional(metresBetween(*at, own.at)) : std::nullopt;
+}
+
+bool toGather(std::uintptr_t object)
+{
+    const auto state = readAs<std::uint8_t>(object + g_manifest->assets->gatheredAt);
+    return state && (*state & g_manifest->assets->gatheredBit) == 0;
+}
+
+std::vector<Plant> plantsNear(double range)
+{
+    std::vector<Plant> found;
+    const auto own = standing();
+    if (!own)
+        return found;
+    std::lock_guard lock(g_assetsLock);
+    const auto& assets = currentAssets();
+    for (std::size_t i = 0; i < assets.size(); ++i) {
+        if (!g_manifest->marks[i].gather)
+            continue;
+        for (const Asset& asset : assets[i])
+            if (const auto metres = metresFrom(*own, asset.map, asset.local); metres && *metres <= range)
+                found.push_back({asset.id, asset.item});
+    }
+    return found;
 }
 
 std::optional<TreasureMark> treasureMark(const std::string& part, std::uint32_t lot)
