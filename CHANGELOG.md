@@ -9,9 +9,12 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-31
+
 ### Fixed
 
 - Unreal kit: a `block` line reading behind a parameter shorter than it expects no longer leaves an access violation in the log (it was caught, and the call let through).
+- Chrome kit: a `mark` line can tell what is emptied by what is left in it (`class=<class>/<hex>`, or `:byte`), for a game that puts an object's state back once the player is far: its mark came back. One whose byte was seen set stays unmarked from afar, until the next load.
 
 ## [0.11.3] - 2026-12-31
 

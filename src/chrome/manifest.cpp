@@ -34,7 +34,22 @@ bool readRare(const std::string& text, MarkLine& mark)
     return syntax::halves(text, at, colour) && readNumber(at, mark.item, 16) && mark.item != 0 && readNumber(colour, mark.leastColour) && mark.leastColour >= 1;
 }
 
-constexpr const char* kMarkUsage = "mark <label> icon=<icon> class=<class>,... [health=<hex>.<hex>/<hex>] [rare=<hex>:<n>] [+hostile|+neutral|+friend] "
+// A mark line's "Chest", "Chest/1C0" or "Body/2D8:byte".
+std::optional<MarkClass> markClassOf(std::string_view text)
+{
+    const std::size_t slash = text.find('/');
+    MarkClass type{std::string(text.substr(0, slash))};
+    if (slash == std::string_view::npos)
+        return type;
+    std::string at(text.substr(slash + 1));
+    constexpr std::string_view kByte = ":byte";
+    type.emptyByte = at.ends_with(kByte);
+    if (type.emptyByte)
+        at.resize(at.size() - kByte.size());
+    return !type.name.empty() && readNumber(at, type.contents, 16) && type.contents != 0 ? std::optional(type) : std::nullopt;
+}
+
+constexpr const char* kMarkUsage = "mark <label> icon=<icon> class=<class>[/<hex>[:byte]],... [health=<hex>.<hex>/<hex>] [rare=<hex>:<n>] [+hostile|+neutral|+friend] "
                                    "[+treasure] [+shown] <text>[,<text>...] [unless <field>=<number>]";
 std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 {
@@ -64,7 +79,12 @@ std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
     const auto classes = syntax::commaParts(names);
     if (!classes)
         return std::nullopt;
-    mark.classes.assign(classes->begin(), classes->end());
+    for (const std::string_view text : *classes) {
+        const auto type = markClassOf(text);
+        if (!type)
+            return std::nullopt;
+        mark.classes.push_back(*type);
+    }
     if (row->options.contains("health") && !(mark.health = healthOf(row->option("health"))))
         return std::nullopt;
     if (row->options.contains("rare") && !readRare(row->option("rare"), mark))

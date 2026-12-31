@@ -3,6 +3,8 @@
 
 #include "chrome/engine.hpp"
 
+#include "chrome/emptied.hpp"
+
 #include "core/amount.hpp"
 #include "core/class_layout.hpp"
 #include "core/detour.hpp"
@@ -28,6 +30,7 @@
 #include <span>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace xm::chrome {
 namespace {
@@ -152,6 +155,18 @@ struct Player {
     Object object = 0, script = 0, control = 0, level = 0; // the object, then its bases the engine's functions take
     std::string error;
 };
+
+EmptiedSeen g_emptied; // the game's thread's
+
+// Another save may have filled them again, at the same addresses. A load may show only as the game's thread stopped.
+void forgetEmptiedAtLoad(const Player& player)
+{
+    static unsigned stalls = 0;
+    const unsigned stalled = g_queue.stalls();
+    if (std::exchange(stalls, stalled) != stalled || !player.error.empty())
+        g_emptied = {};
+}
+
 Player playerNow()
 {
     Player player;
@@ -163,6 +178,7 @@ Player playerNow()
         player.error = "no character in the game yet";
     else if (g_functions.levelLoads(player.level))
         player.error = "the game is loading";
+    forgetEmptiedAtLoad(player);
     return player;
 }
 
@@ -861,10 +877,24 @@ std::optional<Health> healthOf(Object script, const std::optional<HealthPath>& p
 
 constexpr std::uint32_t kShown = 0x28; // the engine's flags of an object drawn: both off for one picked up, or too far
 
-// Whether the line leaves out an object of its classes and presets: not drawn, emptied, or too common.
-bool leftOut(const MarkLine& mark, Object script, Object control)
+// Whether nothing is left in an object of that class: its list says so at any distance, its byte is remembered from when
+// the player was near. One that does not read keeps its mark.
+bool emptied(const MarkClass& type, Object script, Object control, const Vec3& player)
 {
-    if (mark.shown && (g_functions.flags(control) & kShown) != kShown)
+    if (type.contents == 0)
+        return false;
+    if (!type.emptyByte) {
+        const auto list = listThere(script + type.contents);
+        return list && list->count == 0;
+    }
+    const bool now = own_memory::readAs<std::uint8_t>(script + type.contents).value_or(0) != 0;
+    return g_emptied.emptied(control, vector(g_functions.place, control), player, now);
+}
+
+// Whether the line leaves out an object of its classes and presets: emptied, not drawn, or too common.
+bool leftOut(const MarkLine& mark, const MarkClass& type, Object script, Object control, const Vec3& player)
+{
+    if (emptied(type, script, control, player) || (mark.shown && (g_functions.flags(control) & kShown) != kShown))
         return true;
     int value = 0;
     if (!mark.unlessField.empty() && g_functions.readInt(script, mark.unlessField.c_str(), &value) && value == mark.unlessValue)
@@ -879,10 +909,10 @@ std::string eachAround(const Player& player, const MarkLine& mark, float range, 
 {
     const Vec3 at = vector(g_functions.place, player.control);
     const float centre[4] = {at[0], at[1], at[2]};
-    for (const std::string& name : mark.classes) {
-        const void* type = g_functions.type(g_functions.types(), name.c_str(), 0, false);
+    for (const MarkClass& wanted : mark.classes) {
+        const void* type = g_functions.type(g_functions.types(), wanted.name.c_str(), 0, false);
         if (!type)
-            return "the engine has no class " + name;
+            return "the engine has no class " + wanted.name;
         static ObjectList list; // the game's thread's; kept, the engine's memory: it only grows
         list.size = 0;          // the engine adds to what the list holds
         int count = 0;
@@ -894,7 +924,7 @@ std::string eachAround(const Player& player, const MarkLine& mark, float range, 
                 continue;
             const char* given = g_functions.presets(script); // null: it has none
             const char* presets = given ? given : "";
-            if (mark.names(presets) && !leftOut(mark, script, control))
+            if (mark.names(presets) && !leftOut(mark, wanted, script, control, at))
                 act(script, control, presets);
         }
     }

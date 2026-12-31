@@ -34,11 +34,14 @@
 //     summon <Group> <label> [picture=<name>] <character>[;<preset>;<value>...]   a tile of the Summon page: the character of
 //                                       that name, with the presets given ("Guard;Scenario;General"); picture=: its picture,
 //                                       named as the catalog's icons= and atlas= have them
-//     mark <label> icon=<icon> class=<class>[,<class>...] [health=<hex>[.<hex>...]/<hex>] [rare=<hex>:<n>] [+hostile] [+treasure]
-//          [+shown] <text>[,<text>...] [unless <field>=<number>]   a switch of the Overlay page: the objects of those classes around
+//     mark <label> icon=<icon> class=<class>[/<hex>[:byte]][,<class>...] [health=<hex>[.<hex>...]/<hex>]
+//          [rare=<hex>:<n>] [+hostile] [+treasure] [+shown] <text>[,<text>...] [unless <field>=<number>]   a switch of the Overlay page: the objects of those classes around
 //                                       whose presets hold one of the texts (*: all), but those whose field is that number (a chest
-//                                       emptied). health=: a character's health, the last offset of a path from its script
-//                                       (30.8.10: +10 of what lies at +8 of...), and its most's after the '/'. +hostile: enemies
+//                                       emptied). class=, after a '/': how far from the script of one of that class lies the
+//                                       engine's list of what it still holds, or with :byte a byte not 0 once nothing is left:
+//                                       emptied, it is left out; by its byte, it stays so once seen emptied, until seen
+//                                       filled from near or another load. health=: a character's health, the last offset of a path
+//                                       from its script (30.8.10: +10 of what lies at +8 of...), and its most's after the '/'. +hostile: enemies
 //                                       (health bars, the threat alert); an object is marked by the first line switched on
 //                                       that takes it; +treasure: what the treasure detector looks for; +shown: only those the engine draws (it keeps
 //                                       one picked up, no longer drawn); rare=: only those whose item (its number, that far from
@@ -147,12 +150,21 @@ struct HealthPath {
     std::size_t health = 0, most = 0;
 };
 
+// A class of a mark line, and how one with nothing left in it is told.
+struct MarkClass {
+    std::string name;         // the game's
+    std::size_t contents = 0; // from its script: the engine's list of what it still holds (0: not asked)...
+    bool emptyByte = false;   // ...or a byte, not 0 once nothing is left
+
+    bool operator==(const MarkClass&) const = default;
+};
+
 struct MarkLine : syntax::MarkSide {
     std::string label, icon;
     bool treasure = false;
     bool shown = false;                           // only those the engine draws
     std::vector<std::string> presets;             // an object's presets hold one of them
-    std::vector<std::string> classes;             // the game's names
+    std::vector<MarkClass> classes;
     std::optional<HealthPath> health;
     std::string unlessField;                      // "" none: an object whose field is unlessValue is left out
     int unlessValue = 0;

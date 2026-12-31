@@ -63,6 +63,7 @@
 #include "../modules/unreal_values/place_bytes.hpp"
 #include "../modules/unreal_values/rows.hpp"
 #include "chrome/city_map.hpp"
+#include "chrome/emptied.hpp"
 #include "chrome/manifest.hpp"
 #include "core/amount.hpp"
 #include "core/class_layout.hpp"
@@ -5877,10 +5878,10 @@ static void chromeManifest()
         CHECK(!parsed->buttons[1].hour && parsed->buttons[1].weather == 0);
         CHECK(!parsed->buttons[2].world && parsed->buttons[2].weather == xm::chrome::kNaturalWeather);
         const auto& foes = parsed->marks.at(0);
-        CHECK(foes.hostile && !foes.treasure && foes.presets.size() == 2 && foes.presets[0] == "Danger" && foes.presets[1] == "Angry" && foes.classes == std::vector<std::string>{"Creature"});
+        CHECK(foes.hostile && !foes.treasure && foes.presets.size() == 2 && foes.presets[0] == "Danger" && foes.presets[1] == "Angry" && (foes.classes == std::vector<xm::chrome::MarkClass>{{"Creature"}}));
         CHECK(foes.health && foes.health->hops == std::vector<std::size_t>({0x10, 0x20}) && foes.health->health == 0x28 && foes.health->most == 0x2C);
         const auto& chests = parsed->marks.at(1);
-        CHECK(chests.treasure && !chests.hostile && !chests.health && chests.classes.size() == 2 && chests.classes[0] == "Box" && chests.classes[1] == "Crate");
+        CHECK(chests.treasure && !chests.hostile && !chests.health && chests.classes == std::vector<xm::chrome::MarkClass>({{"Box"}, {"Crate"}}));
         CHECK(chests.presets == std::vector<std::string>{"Loot Type"} && chests.unlessField == "opened" && chests.unlessValue == 5);
     }
     CHECK(chromeLines("hold Safe World 40 10 byte:1\n"));
@@ -5888,6 +5889,12 @@ static void chromeManifest()
     CHECK(!chromeLines("hold Safe World 40 10 byte:1\nhold world Safe World 40 18 byte:1\n")); // one switch on two pages
     const auto lying = chromeLines("position Hero 0\nmark Lying icon=bag class=Drop +shown *\nmark Chests icon=chest class=Box Loot\n");
     CHECK(lying && lying->marks[0].names("") && lying->marks[0].names("Any") && !lying->marks[1].names("") && !lying->marks[1].names("Any") && lying->marks[0].shown && !lying->marks[1].shown);
+    // What says that nothing is left in one of a class: the engine's list of what it holds, or a byte.
+    const auto emptied = chromeLines("position Hero 0\nmark Chests icon=chest class=Box/1C0,Crate Loot unless opened=5\nmark Bodies icon=bag class=Body/2D8:byte *\n");
+    CHECK(emptied && emptied->marks[0].classes == std::vector<xm::chrome::MarkClass>({{"Box", 0x1C0}, {"Crate"}}) && emptied->marks[0].unlessValue == 5 &&
+          (emptied->marks[1].classes == std::vector<xm::chrome::MarkClass>{{"Body", 0x2D8, true}}));
+    for (const char* wrong : {"Box/", "Box/0", "Box/x", "/1C0", "Box/1C0:word", "Box/:byte", "Box/1C0/8", "Box/1C0,"})
+        CHECK(!chromeLines(std::string("position Hero 0\nmark Chests icon=chest class=") + wrong + " Loot\n") && !error.empty());
     const std::string foes = "position Hero 0\nmark Foes icon=swords class=Creature health=10/14 +hostile Danger\n"
                              "mark Calm icon=pin class=Creature health=10/14 Calm\nmark Bare icon=pin class=Creature +hostile Calm\n";
     const auto kill = chromeLines(foes + "kill Foes call=1A8\n");
@@ -6050,6 +6057,18 @@ static void chromeManifest()
     CHECK(xm::chrome::withoutMarks("%COLOR(red)A%COLOR_ENDB") == "AB" && xm::chrome::withoutMarks("%DAMAGE and %(x) %A(b") == "%DAMAGE and %(x) %A(b");
     CHECK(xm::chrome::characterName("Character;Bear") == "Bear" && xm::chrome::characterName("Bear").empty());
     CHECK(xm::chrome::characterName("!Danger;Two;Character;Wolf;Tier;Two") == "Wolf" && xm::chrome::characterName("Tier;Two;Kind;Man").empty());
+}
+
+// A chest emptied that its game closes again once the player is far: remembered until seen filled from near.
+static void emptiedSeen()
+{
+    xm::chrome::EmptiedSeen seen;
+    const xm::chrome::Vec3 place{1.0f, 2.0f, 3.0f}, near{1.0f, 2.0f, 8.0f}, far{1.0f, 2.0f, 43.0f};
+    CHECK(!seen.emptied(8, place, far, false)); // never seen emptied
+    CHECK(seen.emptied(8, place, near, true) && seen.emptied(8, place, far, false));
+    CHECK(!seen.emptied(9, place, far, false));
+    CHECK(!seen.emptied(8, place, near, false) && !seen.emptied(8, place, far, false)); // filled again
+    CHECK(seen.emptied(8, place, far, true) && !seen.emptied(8, {30.0f, 2.0f, 3.0f}, far, false)); // another object there since
 }
 
 // Work given to a game's thread: refused until it ticks, done at a tick, the caller told.
@@ -7864,6 +7883,7 @@ int main()
     chromeManifest();
     fileBytes();
     chromeMap();
+    emptiedSeen();
     tickQueue();
     classLayout();
     cryPakAndPictures();
