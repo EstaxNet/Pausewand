@@ -102,6 +102,16 @@ bool hexWords(std::istringstream& words, std::initializer_list<unsigned*> number
 bool parseCondition(const std::string& text, MarkLine& mark)
 {
     constexpr std::string_view kAnything = "#*", kTagged = "#tag:"; // after an inventory's path
+    if (const std::size_t equal = text.find('='); equal != std::string::npos) {
+        const auto values = syntax::commaParts(std::string_view(text).substr(equal + 1));
+        mark.condition = text.substr(0, equal);
+        for (const std::string_view value : values.value_or(std::vector<std::string_view>{}))
+            if (int number = 0; readNumber(value, number) && 0 <= number && number <= 255) // an enumeration's: a byte's
+                mark.values.push_back(number);
+            else
+                return false;
+        return !mark.condition.empty() && !mark.values.empty();
+    }
     const std::size_t hash = std::min(text.find('#'), text.size());
     mark.condition = text.substr(0, hash);
     mark.holds = hash < text.size();
@@ -551,12 +561,15 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 manifest.multipliers.push_back(std::move(multiplier));
             }
         } else if (key == "mark") {
-            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <array, or classes [if|unless <condition>]>";
-            const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {"hostile", "treasure"}, why);
-            if (!row || row->option("icon").empty())
+            constexpr const char* usage = "mark <label> icon=<icon> [+hostile|+neutral|+friend] [+treasure] <array, or classes [if|unless <condition>]>";
+            const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {"hostile", "neutral", "friend", "treasure"}, why);
+            const auto side = row ? syntax::markSide(*row, why) : std::nullopt;
+            if (!side || row->option("icon").empty())
                 return said(usage);
-            MarkLine mark{.label = row->label, .icon = row->option("icon"), .hostile = row->flags.contains("hostile"),
-                          .treasure = row->flags.contains("treasure")};
+            MarkLine mark{*side};
+            mark.label = row->label;
+            mark.icon = row->option("icon");
+            mark.treasure = row->flags.contains("treasure");
             if (!parseTarget(row->payload, mark))
                 return bad(usage);
             manifest.marks.push_back(std::move(mark));

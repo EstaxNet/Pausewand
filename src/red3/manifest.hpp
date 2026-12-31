@@ -34,12 +34,14 @@
 //     camera <world> <getter> <place> <angles> <fov>   the game's camera: the world object's path ("activeWorld"),
 //                                       its getter of the camera director ("GetCameraDirector"), and the director's
 //                                       offsets of its place, angles and field of view, in hexadecimal
-//     mark <label> icon=<icon> [+hostile] [+treasure] <array>   one switch: the things an array property holds
+//     mark <label> icon=<icon> [+hostile|+neutral|+friend] [+treasure] <array>   one switch: the things an array property holds
 //                                       ("player.hostileEnemies"), marked where they stand; +hostile an enemy (red, the
-//                                       threat alert), +treasure the detector's; icon as the CryEngine module's (chest...)
+//                                       threat alert), +neutral and +friend the others (syntax::MarkSide), +treasure
+//                                       the detector's; icon as the CryEngine module's (chest...)
 //     mark <label> icon=<icon> [flags] <Class>[,<Class>...] [if|unless <condition>]   the stored entities of those classes
-//                                       (with storage), maybe only those meeting it: a bool property ("isEmpty"), or
-//                                       an inventory's path then "#*" (it holds something: "inv#*", with items)
+//                                       (with storage), maybe only those meeting it: a bool property ("isEmpty"), an
+//                                       enumeration's among some values ("groupKind=1,3"), or an inventory's path
+//                                       then "#*" (it holds something: "inv#*", with items)
 //     storage <member> <elements> <count> <size>   the game object's storage of gameplay entities (hexadecimal)
 //     health <manager> <stats> <kind> <size> <current> <most> <kind at> [posture=<kind>@<property>]   the enemies' health bars over their markers
 //                                       (the +hostile lines' things): their manager's path, its array of stats and the property
@@ -230,11 +232,12 @@ std::uint32_t ownValue(std::string_view path, std::optional<std::uint32_t> own, 
 // treasures (+treasure: the detector), and what it marks: an array's
 // things (a path, "player.hostileEnemies"), or the stored entities of classes (comma-separated), maybe only those
 // meeting a condition ("if inv#*", "if inv#tag:relic", "unless isEmpty").
-struct MarkLine {
+struct MarkLine : syntax::MarkSide {
     std::string label, icon, array;
-    bool hostile = false, treasure = false;
+    bool treasure = false;
     std::vector<std::string> classes;
-    std::string condition;  // a bool property, or with `holds` an inventory's path; empty: all of them
+    std::string condition;  // a bool property, one of a few `values`, or with `holds` an inventory's path; empty: all of them
+    std::vector<int> values; // "=<n>,<n>": those the property may hold (an enumeration's); none: true
     bool holds = false;     // "#*" or "#tag:<tag>": the inventory holds something, or an item having `tag`
     std::string tag;
     bool unless = false;

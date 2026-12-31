@@ -1417,7 +1417,9 @@ bool meets(std::uintptr_t entity, const StoredCondition& condition, const ItemLa
         const std::uintptr_t at = propertyAt(entity, condition.path);
         // A handle's: whether it still names an object (its first byte alone may be 0; a bool's says 1).
         const std::uintptr_t handle = at ? pointerAt(at) : 0;
-        holds = at && ((readAt(at, flag) && flag == 1) || (handle && objectOf(handle) != handle));
+        const bool read = at && readAt(at, flag);
+        holds = condition.values.empty() ? (read && flag == 1) || (handle && objectOf(handle) != handle)
+                                         : read && std::ranges::contains(condition.values, flag);
     }
     return holds != condition.negate;
 }

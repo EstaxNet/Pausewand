@@ -744,7 +744,7 @@ std::optional<std::vector<xm::red3::objects::Spot>> thingsOf(const xm::red3::Mar
     }
     auto found = line.classes.empty()
                      ? xm::red3::objects::spots(line.array)
-                     : xm::red3::objects::stored(g_manifest->storage, line.classes, {line.condition, line.holds, line.unless, tagged},
+                     : xm::red3::objects::stored(g_manifest->storage, line.classes, {line.condition, line.holds, line.unless, tagged, line.values},
                                                  g_manifest->items, around);
     if (!found)
         error = line.classes.empty() ? line.array + " could not be read" : "the game's storage could not be read";
@@ -1002,11 +1002,14 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
         point.line = line;
         point.placeAt = spot.placeAt;
         point.hostile = mark.hostile;
-        if (point.hostile && !g_manifest->health.manager.empty()) { // its health bar; one at none is dead
-            point.bar = xm::red3::objects::health(spot.object, g_manifest->health).value_or(-1.0f);
-            if (point.bar == 0)
-                continue;
-            point.posture = xm::red3::objects::posture(spot.object, g_manifest->health).value_or(-1.0f);
+        if (mark.any() && !g_manifest->health.manager.empty()) {
+            const float health = xm::red3::objects::health(spot.object, g_manifest->health).value_or(-1.0f);
+            if (health == 0)
+                continue; // dead
+            if (mark.hostile) { // the bars are an enemy's alone
+                point.bar = health;
+                point.posture = xm::red3::objects::posture(spot.object, g_manifest->health).value_or(-1.0f);
+            }
         }
         point.treasure = mark.treasure;
         points.push_back(std::move(point));
@@ -1018,7 +1021,7 @@ void addOverlay(const PwHost* host)
 {
     overlay::Source source;
     for (const xm::red3::MarkLine& mark : g_manifest->marks)
-        source.marks.push_back(overlay::markOfLine(mark.label, mark.icon));
+        source.marks.push_back(overlay::markOfLine(mark));
     if (g_manifest->mapPins && !g_manifest->mapPins->placed.empty())
         source.marks.push_back(overlay::mapMarkerMark());
     source.view = overlayView;

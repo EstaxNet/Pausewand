@@ -80,30 +80,31 @@ std::optional<overlay::View> view(std::string& error)
     return out;
 }
 
-// ---- The characters line's list: each entry a character's pointer first, then what the hops reach from it.
+// ---- The characters line's lists: each entry a character's pointer first, then what the hops reach from it.
 
 struct Entries {
     std::uintptr_t begin = 0, end = 0;
+    std::uint32_t size = 0; // of one entry
 };
 
-// The list's entries now; none when it cannot be read or is no list.
-std::optional<Entries> entries()
+// The entries now of the list this mark reads (friends= for a +friend one); none when it cannot be read or is no list.
+std::optional<Entries> entries(const xm::memory::MarkLine& mark)
 {
     const xm::memory::Characters& line = *g_manifest->characters;
-    const auto list = addressOf(line.list);
+    const xm::memory::CharacterList& read = mark.ally && line.friends ? *line.friends : line.list;
+    const auto list = addressOf(read.place);
     const auto begin = list ? readPointer(*list) : std::nullopt;
     const auto end = list ? readPointer(*list + sizeof(std::uintptr_t)) : std::nullopt;
-    if (!begin || !end || *end < *begin || (*end - *begin) / line.entry > kMostCharacters)
+    if (!begin || !end || *end < *begin || (*end - *begin) / read.entry > kMostCharacters)
         return std::nullopt;
-    return Entries{*begin, *end};
+    return Entries{*begin, *end, read.entry};
 }
 
 // Calls `each(entry)` for every entry of the list.
 template <typename Each>
 void eachEntry(const Entries& list, Each each)
 {
-    const std::uint32_t size = g_manifest->characters->entry;
-    for (std::uintptr_t entry = list.begin; entry + size <= list.end; entry += size)
+    for (std::uintptr_t entry = list.begin; entry + list.size <= list.end; entry += list.size)
         each(entry);
 }
 
@@ -728,7 +729,7 @@ bool points(std::size_t line, double range, int, std::vector<overlay::Point>& fo
     toPage(camera->matrix + GameCamera::kPlaceRow, eye);
     if (mark.objects())
         return assetPoints(line, range, eye, found, error);
-    const auto list = entries();
+    const auto list = entries(mark);
     if (!list) {
         error = "characters line: the list could not be read";
         return false;
@@ -747,10 +748,11 @@ bool points(std::size_t line, double range, int, std::vector<overlay::Point>& fo
         if ((mark.named == Named::Named && point->title.empty()) || (mark.named == Named::Unnamed && !point->title.empty()))
             return; // +named / +unnamed: by the name the game gives it
         point->hostile = mark.hostile;
-        if (const auto bar = mark.hostile ? healthOf(entry) : std::nullopt) {
-            if (*bar <= 0)
-                return; // dead
-            point->bar = *bar;
+        const auto health = mark.any() ? healthOf(entry) : std::nullopt;
+        if (health && *health <= 0)
+            return; // dead
+        if (health && mark.hostile) { // the bars are an enemy's alone
+            point->bar = *health;
             point->posture = postureOf(entry).value_or(-1.0f);
         }
         found.push_back(std::move(*point));
@@ -765,7 +767,7 @@ void killNearby()
 {
     const auto mark = std::ranges::find(g_manifest->marks, g_manifest->kill, &xm::memory::MarkLine::label);
     const auto player = addressOf(*g_manifest->position);
-    const auto list = entries();
+    const auto list = entries(*mark);
     Point3 centre{};
     if (!player || !readBytes(*player, centre.data(), sizeof(centre)) || !list) {
         xm::modules::sayNoSave();
@@ -913,7 +915,7 @@ void start(const PwHost* host, std::function<bool()> ready, std::function<std::v
     g_markers = std::move(markers);
     overlay::Source source;
     for (const xm::memory::MarkLine& mark : g_manifest->marks) {
-        source.marks.push_back(overlay::markOfLine(mark.label, mark.icon));
+        source.marks.push_back(overlay::markOfLine(mark));
         source.marks.back().mapOnly = mark.table && mark.table->landmark;
     }
     if (g_manifest->mapMarker)

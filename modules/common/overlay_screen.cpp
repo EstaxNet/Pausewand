@@ -333,7 +333,7 @@ void addPage(const PwHost* host, Switches& switches, const Page& page)
     for (std::size_t i = 0; i < page.lines.size(); ++i) {
         if (page.lines[i].label.empty())
             continue; // no switch: never shown
-        switches.shown[i] = true;
+        switches.shown[i] = page.lines[i].onAtFirst;
         host->toggle(rows, page.lines[i].label.c_str(), &switches.shown[i]);
         host->describe(rows, page.lines[i].description.c_str());
     }

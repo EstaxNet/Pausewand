@@ -360,11 +360,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             }
             manifest.switches.push_back(std::move(toggle));
         } else if (key == "mark") {
-            const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {}, why);
-            if (!row || row->option("icon").empty())
-                return said("mark <label> icon=<icon> <Lua>, or pins <map pin label>,...");
+            const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {"neutral", "friend"}, why);
+            const auto side = row ? syntax::markSide(*row, why) : std::nullopt;
+            if (!side || row->option("icon").empty())
+                return said("mark <label> icon=<icon> [+neutral|+friend] <Lua>, or pins <map pin label>,...");
             constexpr std::string_view kPins = "pins ";
-            Mark mark{row->label, row->quoted, row->option("icon"), row->payload, {}};
+            Mark mark{*side, row->label, row->quoted, row->option("icon"), row->payload, {}};
             if (row->payload.starts_with(kPins)) {
                 mark.lua.clear();
                 std::istringstream labels(row->payload.substr(kPins.size()));

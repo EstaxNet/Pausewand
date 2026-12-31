@@ -133,12 +133,13 @@
 //     describe <row text> <line>             an explanation under that row
 //     section <title> <row text>...  those rows under a heading the player opens and closes, on the page they
 //                                    are on (a title again adds rows; rows no section names: under "Other")
-//     mark <label> icon=<icon> [+hostile] [+treasure] <query> [<Class>,...] [if <Getter>] [unless <Getter>]   one switch of the
+//     mark <label> icon=<icon> [+hostile|+neutral|+friend] [+treasure] <query> [<Class>,...] [if <Getter>] [unless <Getter>]   one switch of the
 //                                            Overlay page: what the targeting system's search query (a TSQ_
 //                                            function: TSQ_EnemyNPC, TSQ_NPC, TSQ_ALL) finds around the character,
 //                                            seen or not, maybe only the entities of those classes or their children,
 //                                            and not those whose Bool getter, or property, is true (IsEmpty); +hostile an
-//                                            enemy (with its health bar), +treasure a treasure
+//                                            enemy (with its health bar), +neutral and +friend the others
+//                                            (syntax::MarkSide), +treasure a treasure
 //     worldmap <label> from=<x>,<y> size=<metres> detail=<pixels a metre> levels=<count> tile=<pixels>
 //                                            the Map tab: the square of the world whose south-west corner is there,
 //                                            drawn from above (see WorldMap), each level half as detailed
@@ -176,9 +177,9 @@ struct Things {
 };
 
 // A mark line: one switch of the Overlay page.
-struct MarkLine : Things {
+struct MarkLine : Things, syntax::MarkSide {
     std::string label, icon;
-    bool hostile = false, treasure = false;
+    bool treasure = false;
     bool pins = false; // instead of a query: the map pin lines' points not done yet (their +done kinds)
 };
 

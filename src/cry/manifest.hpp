@@ -199,7 +199,7 @@ struct Line {
     std::optional<Loot> loot; // a hold's loot=: a line of the Auto loot page, not a switch
 };
 
-struct Mark {
+struct Mark : syntax::MarkSide { // +hostile is said point by point instead (its flag h)
     std::string label;
     bool whole = false;
     std::string icon, lua;

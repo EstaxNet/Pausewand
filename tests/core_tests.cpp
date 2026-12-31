@@ -2859,6 +2859,11 @@ static void detectLines()
     const auto enemyAgain = reparsed(*enemy);
     CHECK(enemyAgain && enemyAgain->detects[0].hostile && enemyAgain->detects[0].barMaxPath == "MaxHealth");
 
+    const auto guests = parseManifest("mark Guests icon=pin +neutral Guest_C\nmark Mates +friend Mate_C\n", error);
+    CHECK(guests && guests->detects[0].neutral && !guests->detects[0].hostile && guests->detects[1].ally);
+    const auto guestsAgain = parseManifest(toText(*guests), error);
+    CHECK(guestsAgain && guestsAgain->detects[0].neutral && guestsAgain->detects[1].ally);
+    CHECK(!parseManifest("mark Guests +neutral +hostile Guest_C\n", error) && error.contains("one of them"));
     const auto icon = parseManifest("mark Plants icon=leaf PlantActor\n", error);
     CHECK(icon && icon->detects[0].icon == "leaf");
     const auto iconAgain = reparsed(*icon);
@@ -4343,6 +4348,10 @@ static void red4Manifest()
     CHECK(left && left->marks[0].pins && left->marks[0].query.empty() && !marks->marks[0].pins);
     CHECK(!red4Lines("mark Places icon=flame pins\n"));                                                    // no map pins
     CHECK(!red4Lines("mark Places icon=flame pins\n" + aMap + "map pin Shop types=Shop icon=scales\n"));    // none that ends
+    // What a line's points are to the player: one of the three flags, in every kit.
+    const auto sides = red4Lines("mark Guests icon=pin +neutral TSQ_NPC\nmark Mates icon=spirit +friend TSQ_NPC if IsMate\n");
+    CHECK(sides && sides->marks[0].neutral && !sides->marks[0].hostile && !sides->marks[0].ally && sides->marks[1].ally && !sides->marks[1].neutral);
+    CHECK(!red4Lines("mark Guests icon=pin +neutral +hostile TSQ_NPC\n") && !red4Lines("mark Guests icon=pin +neutral +friend TSQ_NPC\n"));
     CHECK(!red4Lines("mark Enemies TSQ_EnemyNPC\n"));                              // no icon
     CHECK(!red4Lines("mark Enemies icon=swords player.GetHostiles()\n"));          // not a TSQ_ query
     CHECK(!red4Lines("mark Enemies icon=swords TSQ_ALL gameNPC, gameDevice\n"));   // a space in the classes
@@ -4723,7 +4732,7 @@ static void memoryCatalog()
     if (marked && marked->camera && marked->characters && marked->marks.size() == 2) {
         CHECK(marked->camera->matrix == 0x10 && marked->camera->fov == 0x50 && marked->camera->yUp && marked->camera->widest == 0 &&
               marked->camera->place.hops == std::vector<std::uint32_t>({0x1B2A0, 0}));
-        CHECK(marked->characters->entry == 0x10 && marked->characters->position.hops == std::vector<std::uint32_t>({0x120, 0x48, 0x50}) &&
+        CHECK(marked->characters->list.entry == 0x10 && marked->characters->position.hops == std::vector<std::uint32_t>({0x120, 0x48, 0x50}) &&
               marked->characters->most.hops == std::vector<std::uint32_t>({0x120, 0, 0xAC}));
         CHECK(marked->characters->posture.hops == std::vector<std::uint32_t>({0x120, 0x40, 0x10}));
         CHECK(marked->marks[0].label == "Enemies" && marked->marks[0].icon == "swords" && marked->marks[0].hostile &&
@@ -4748,6 +4757,9 @@ static void memoryCatalog()
               people->marks[1].filters[0].negated && people->marks[1].filters[0].values == std::vector<std::int64_t>({6, 7, 48}));
     }
     CHECK(!memoryLines(namesHead + "mark M icon=ring +named +unnamed byte@6C=0\n") && error.contains("not both"));
+    const auto sided = memoryLines(namesHead + "mark Guests icon=pin +neutral +named byte@6C=5\nmark Mates icon=spirit +friend byte@6C=4\n");
+    CHECK(sided && sided->marks[0].neutral && sided->marks[1].ally && !sided->marks[1].hostile);
+    CHECK(!memoryLines(namesHead + "mark M icon=ring +neutral +hostile byte@6C=0\n") && error.contains("one of them"));
     CHECK(!memoryLines(overlayHead + "characters World 1B7D8 entry=10 position=120,48,50 posture=120,40,10\n") && error.contains("posture=")); // no health
     CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50\ncharacters World 1B7D8 entry=10 position=0\n"
                                      "mark M icon=ring +named byte@6C=0\n") && error.contains("need the characters line's name="));
@@ -5004,6 +5016,16 @@ static void memoryCatalog()
     CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50 +zup\n") && error.contains("camera <place>"));
     CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50 near=1\n") && error.contains("camera <place>"));
     CHECK(!memoryLines(overlayHead + "characters World 1B7D8 entry=10 position=120 speed=4\n") && error.contains("characters <place>"));
+    // friends=: the +friend marks' own list, from the same base.
+    const std::string friendMark = "camera World 1B2A0 0 matrix=10 fov=50\nmark Allies icon=ring +friend byte@6C=9\n";
+    const auto allied = memoryLines(overlayHead + friendMark + "characters World 1B7D8 entry=10 position=120 friends=1B7B0,8:18\n");
+    CHECK(allied && allied->characters && allied->characters->friends && allied->characters->friends->place.base == "World" &&
+          allied->characters->friends->place.hops == std::vector<std::uint32_t>({0x1B7B0, 8}) && allied->characters->friends->entry == 0x18);
+    for (const std::string_view right : {"1B7B0:8", "1B7B0:1000"})
+        CHECK(memoryLines(overlayHead + friendMark + "characters World 1B7D8 entry=10 position=120 friends=" + std::string(right) + "\n"));
+    CHECK(!memoryLines(overlayHead + friendMark + "characters World 1B7D8 entry=4 position=120,48,50\n") && error.contains("characters <place>"));
+    for (const std::string_view wrong : {"1B7B0", "1B7B0:4", "1B7B0:1001", ":8", "19x:8"})
+        CHECK(!memoryLines(overlayHead + friendMark + "characters World 1B7D8 entry=10 position=120 friends=" + std::string(wrong) + "\n") && error.contains("friends="));
     CHECK(!memoryLines(overlayHead + "characters World 1B7D8 entry=4 position=120\n") && error.contains("characters <place>"));
     CHECK(!memoryLines(overlayHead + "characters World 1B7D8 entry=10 position=120 health=120,0,A8\n") && error.contains("health with most"));
     CHECK(!memoryLines(overlayHead + "characters World 1B7D8 entry=10 position=19x\n") && error.contains("characters <place>"));
@@ -6373,7 +6395,13 @@ static void red3Manifest()
     CHECK(relics && relics->marks[0].condition == "inv" && relics->marks[0].holds && relics->marks[0].tag == "relic");
     CHECK(!red3Lines("root R\ncamera w g 70 80 a0\nitems 1 2 3 4\nstorage 1 2 3 4\nmark X icon=chest W3Container if inv#tag:relic\n") &&
           error.find("need the Add items lines") != std::string::npos);
-    for (const char* condition : {"inv#", "inv#relic", "inv#tag:", "#*", "#tag:relic"})
+    // Or an enumeration's property, by the values it may hold.
+    const auto guests = holding("groupKind=1,3");
+    CHECK(guests && guests->marks[0].condition == "groupKind" && (guests->marks[0].values == std::vector<int>{1, 3}) && !guests->marks[0].holds);
+    const auto bounds = holding("groupKind=0,255");
+    CHECK(bounds && (bounds->marks[0].values == std::vector<int>{0, 255}));
+    CHECK(!red3Lines("mark Guests icon=pin +hostile +neutral W3Guest\n") && error.find("one of them") != std::string::npos);
+    for (const char* condition : {"inv#", "inv#relic", "inv#tag:", "#*", "#tag:relic", "groupKind=", "groupKind=1,", "groupKind=256", "groupKind=-1", "groupKind=one", "=1"})
         CHECK(!holding(condition) && error.find("mark <label>") != std::string::npos);
     CHECK(!red3Lines("mark Foes icon=swords +hostile player.hostileEnemies if alive\n") &&
           error.find("mark <label>") != std::string::npos); // an array's path takes no condition
@@ -7187,6 +7215,15 @@ void overlayRules()
 
     // A marker follows what moves, unless the place read is no longer its own.
     const overlay::Place last{10, 20, 1}, moved{14, 23, 1};
+    // A +neutral line on asks the enemies' and the allies' lines too, switched off or not.
+    struct Asked {
+        xm::syntax::MarkSide side;
+    };
+    const std::vector<Asked> kinds{{.side = {.hostile = true}}, {}, {.side = {.neutral = true}}, {.side = {.ally = true}}};
+    CHECK(overlay::linesToAsk({false, false, true, false}, kinds) == (std::vector<bool>{true, false, true, true}));
+    CHECK(overlay::linesToAsk({false, true, false, false}, kinds) == (std::vector<bool>{false, true, false, false}));
+    const std::vector<Asked> neutralFirst{{.side = {.neutral = true}}, {.side = {.hostile = true}}};
+    CHECK(overlay::linesToAsk({true, false}, neutralFirst) == (std::vector<bool>{true, true}));
     CHECK(overlay::placeAtFrame(last, std::nullopt) == last && overlay::placeAtFrame(last, moved) == moved);
     CHECK(overlay::placeAtFrame(last, overlay::Place{0, 0, 0}) != last && overlay::placeAtFrame(last, overlay::Place{900, 20, 1}) == last &&
           overlay::placeAtFrame(last, overlay::Place{std::numeric_limits<double>::quiet_NaN(), 20, 1}) == last);
@@ -7256,6 +7293,10 @@ void overlayRules()
     dropped.next({{lying("near", 9), lying("far", 11)}, read, {0, 0, 0}, 80, 0, 1000, fromIds});
     dropped.next({{}, read, {0, 0, 0}, 80, 0, 1500, fromIds});
     CHECK((dropped.done() == std::vector<int>{1}));
+    overlay::Session crowd; // a passer-by gone, even at the player's feet: nothing done
+    crowd.next({{overlay::Point{.id = "guest", .countedWithin = overlay::kNeverCounted}}, read, {0, 0, 0}, 80, 0, 1000, fromIds});
+    crowd.next({{}, read, {0, 0, 0}, 80, 0, 1500, fromIds});
+    CHECK((crowd.done() == std::vector<int>{0}));
 }
 
 // An action choice (modules/common/action_choice.hpp): only the option it stays on is done, never one gone past, never a

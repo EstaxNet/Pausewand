@@ -824,8 +824,8 @@ std::string summonError(const Manifest& manifest)
 }
 
 constexpr std::string_view kCameraUsage = "camera <place> matrix=<hex> fov=<hex> [widest=<w>:<h>] [+yup]";
-constexpr std::string_view kCharactersUsage = "characters <place> entry=<hex> position=<hops> [health=<hops> most=<hops>] [name=<hex>:<Table>@<hex>:<n>]";
-constexpr std::string_view kMarkUsage = "mark <label> icon=<icon> [+hostile] <byte@<hex>=<n>,...|u16@<hex>=<n>,...>...";
+constexpr std::string_view kCharactersUsage = "characters <place> entry=<hex> position=<hops> [health=<hops> most=<hops>] [name=<hex>:<Table>@<hex>:<n>] [friends=<hops>:<hex>]";
+constexpr std::string_view kMarkUsage = "mark <label> icon=<icon> [+hostile|+neutral|+friend] <byte@<hex>=<n>,...|u16@<hex>=<n>,...>...";
 
 // A characters line's hops ("190,68,70"): hexadecimal, comma-separated; none when one is not.
 std::optional<Place> hopsOf(std::string_view text)
@@ -921,6 +921,25 @@ std::optional<CharacterName> characterNameOf(std::string_view text)
     return CharacterName{*chrAt, std::string(row.substr(0, at)), *rowAt, *category};
 }
 
+// A characters list's entry: from a pointer to this many bytes.
+bool goodEntry(std::uint32_t bytes)
+{
+    constexpr std::uint32_t kPointer = sizeof(std::uint64_t), kMostEntry = 0x1000;
+    return bytes >= kPointer && bytes <= kMostEntry;
+}
+
+// A characters line's friends= ("1B7B0:8"), from the line's own base; none when it does not read.
+std::optional<CharacterList> friendsOf(std::string_view text, const Place& list)
+{
+    const std::size_t colon = text.find(':');
+    auto place = hopsOf(text.substr(0, colon));
+    const auto entry = colon == std::string_view::npos ? std::nullopt : wholeNumber<std::uint32_t>(text.substr(colon + 1), 16);
+    if (!place || !entry || !goodEntry(*entry))
+        return std::nullopt;
+    place->base = list.base;
+    return CharacterList{std::move(*place), *entry};
+}
+
 // The characters line's list; none with `why` when it does not read.
 std::optional<Characters> charactersOf(const std::vector<std::string>& words, std::string& why)
 {
@@ -944,17 +963,22 @@ std::optional<Characters> charactersOf(const std::vector<std::string>& words, st
             return std::nullopt;
         }
     }
-    constexpr std::uint32_t kPointer = sizeof(std::uint64_t), kMostEntry = 0x1000;
     const bool known = std::ranges::all_of(options.named, [](const auto& pair) {
-        return std::ranges::contains(std::array{"entry", "position", "health", "most", "posture", "name"}, std::string_view(pair.first));
+        return std::ranges::contains(std::array{"entry", "position", "health", "most", "posture", "name", "friends"}, std::string_view(pair.first));
     });
-    if (!list || !entry || *entry < kPointer || *entry > kMostEntry || !position || health.has_value() != most.has_value() ||
+    if (!list || !entry || !goodEntry(*entry) || !position || health.has_value() != most.has_value() ||
         option("posture").has_value() != posture.has_value() || (posture && !health) || !known || !options.flags.empty()) {
         why = "a place, entry (8 to 0x1000 bytes), position, and health with most (posture= with them)";
         return std::nullopt;
     }
-    characters.list = *list;
-    characters.entry = *entry;
+    if (const auto friends = option("friends")) {
+        characters.friends = friendsOf(*friends, *list);
+        if (!characters.friends) {
+            why = *friends + ": friends=<hops>:<entry size>";
+            return std::nullopt;
+        }
+    }
+    characters.list = {*list, *entry};
     characters.position = *position;
     characters.health = health.value_or(Place{});
     characters.most = most.value_or(Place{});
@@ -1680,10 +1704,11 @@ std::optional<MarkLine> tableMarkOf(const syntax::Row& row, MarkLine mark, std::
 std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 {
     const auto row = syntax::row(rest, syntax::Pages::Player, {"icon", "map", "position", "name", "region", "rows"},
-                                 {"hostile", "named", "unnamed", "asset", "gather", "treasure", "table", "landmark"}, why);
-    if (!row)
+                                 {"hostile", "neutral", "friend", "named", "unnamed", "asset", "gather", "treasure", "table", "landmark"}, why);
+    const auto side = row ? syntax::markSide(*row, why) : std::nullopt;
+    if (!side)
         return std::nullopt;
-    MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), {}};
+    MarkLine mark{*side, row->label, row->option("icon")};
     const bool placed = !row->option("map").empty() || !row->option("position").empty();
     if (row->flags.contains("table"))
         return tableMarkOf(*row, std::move(mark), why);
@@ -2288,7 +2313,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             auto characters = charactersOf(syntax::wordsOf(rest), why);
             if (!characters)
                 return bad(std::string(kCharactersUsage));
-            placeBases.emplace_back(line.number, characters->list.base);
+            placeBases.emplace_back(line.number, characters->list.place.base);
             manifest.characters = std::move(*characters);
         } else if (key == "assets") {
             auto assets = assetsOf(syntax::wordsOf(rest));

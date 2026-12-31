@@ -34,14 +34,15 @@ bool readRare(const std::string& text, MarkLine& mark)
     return syntax::halves(text, at, colour) && readNumber(at, mark.item, 16) && mark.item != 0 && readNumber(colour, mark.leastColour) && mark.leastColour >= 1;
 }
 
-constexpr const char* kMarkUsage = "mark <label> icon=<icon> class=<class>,... [health=<hex>.<hex>/<hex>] [rare=<hex>:<n>] [+hostile] "
+constexpr const char* kMarkUsage = "mark <label> icon=<icon> class=<class>,... [health=<hex>.<hex>/<hex>] [rare=<hex>:<n>] [+hostile|+neutral|+friend] "
                                    "[+treasure] [+shown] <text>[,<text>...] [unless <field>=<number>]";
 std::optional<MarkLine> markOf(const std::string& rest, std::string& why)
 {
-    auto row = syntax::row(rest, syntax::Pages::Player, {"icon", "class", "health", "rare"}, {"hostile", "treasure", "shown"}, why);
-    if (!row)
+    auto row = syntax::row(rest, syntax::Pages::Player, {"icon", "class", "health", "rare"}, {"hostile", "neutral", "friend", "treasure", "shown"}, why);
+    const auto side = row ? syntax::markSide(*row, why) : std::nullopt;
+    if (!side)
         return std::nullopt;
-    MarkLine mark{row->label, row->option("icon"), row->flags.contains("hostile"), row->flags.contains("treasure"), row->flags.contains("shown")};
+    MarkLine mark{*side, row->label, row->option("icon"), row->flags.contains("treasure"), row->flags.contains("shown")};
     if (!knownIcon(mark.icon)) {
         why = "no icon \"" + mark.icon + "\"";
         return std::nullopt;

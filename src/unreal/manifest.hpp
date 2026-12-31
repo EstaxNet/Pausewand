@@ -699,7 +699,8 @@ struct ManifestStop {
 // "rarity" starting with '@' are read on the item definition the title found (on its class's defaults for a class);
 // "highest": the rarity scale's top value, a higher one coloring nothing.
 // "tagged": an array of names (FName) a path leads to holds that name (the game's own list of whom a character fights);
-// "hostile": only the characters the game lists as the player's enemies (the hostiles line), the object's actor tested;
+// "+neutral", "+friend": the others (syntax::MarkSide); they take neither the player's character nor one a
+// +hostile line may mark. "hostile": only the characters the game lists as the player's enemies (the hostiles line), the object's actor tested;
 // without a hostiles line, the line's conditions alone say who is an enemy (for the threat alert);
 // "icon": what the marker shows (chest, gem, sword, swords, leaf, bag; a ring without);
 // "bar": a value and its maximum (attributes of the Gameplay Ability System, or numbers), drawn as a bar, and the point
@@ -708,7 +709,7 @@ struct ManifestStop {
 // A path from the object may be several, '|': the first it has (classes of one line, each with its own field).
 //     mark Caches +treasure ChestActor state Interaction/State 2-4 named Loot/Table HiddenLoot
 //     mark Items PickupComponent state State 4-4 value Item/Price
-struct ManifestDetect {
+struct ManifestDetect : syntax::MarkSide {
     struct Condition {
         std::string path;
         int min = 0, max = 255; // state
@@ -736,7 +737,6 @@ struct ManifestDetect {
     std::string posturePath, postureMaxPath;
     std::string icon;
     bool treasure = false;
-    bool hostile = false;
     bool onMap = false; // +map: the Map tab shows those met, remembered (a chest, an item: not taken yet, or taken)
     bool held = false; // +held: marked only while its title's number (NumberedText) leads to one: a chest emptied is not;
                        // without such a title, with loot: only if a lootitem path names something (a weapon, not the rest)

@@ -27,7 +27,7 @@ using Marker = std::function<std::optional<std::array<double, 3>>(const xm::unre
 using Missing = std::function<std::optional<std::unordered_set<std::uintptr_t>>(const xm::unreal::Reader&, std::uintptr_t pawn)>;
 
 // What the rest of the module gives the page; an empty function leaves its rows out.
-using Hostile = std::function<std::function<bool(std::uintptr_t character)>(const xm::unreal::Reader&, std::uintptr_t pawn)>;
+using Hostile = std::function<std::function<bool(std::uintptr_t character)>(const xm::unreal::Reader&, std::uintptr_t pawn, double rangeCm)>;
 
 struct Sources {
     // The inventory's catalog (item titles), empty until it is read.

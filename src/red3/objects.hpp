@@ -152,6 +152,7 @@ struct StoredCondition {
     bool holds = false;  // the inventory holds something, one of `names` when given
     bool negate = false; // an "unless" line's: the entity is kept when the condition does not hold
     std::shared_ptr<const std::unordered_set<std::string>> names; // the items wanted; null: any
+    std::vector<int> values = {}; // what the property (an enumeration's) may hold instead of true; none: a bool or an object
 };
 struct Near {
     float x = 0, y = 0, z = 0, range = 0;

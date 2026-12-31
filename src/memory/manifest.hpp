@@ -157,17 +157,21 @@
 //                                       of view in radians; widest: the game's picture never wider than w:h (black
 //                                       bands beside it on a wider screen: the overlay's arrows kept inside); +yup: the
 //                                       game's y is up and its axes left-handed (turned into the page's z up)
-//     characters <place> entry=<hex> position=<hops> [health=<hops> most=<hops> [posture=<hops>]] [name=<hex>:<Table>@<hex>:<n>]   the
+//     characters <place> entry=<hex> position=<hops> [health=<hops> most=<hops> [posture=<hops>]] [name=<hex>:<Table>@<hex>:<n>] [friends=<hops>:<hex>]   the
 //                                       characters around the player: the place holds a list's begin and end
 //                                       pointers, entries of that size with a character's pointer first; from an
 //                                       entry, comma-separated hops (as a place's) reach the character's three
 //                                       floats, its health and most health (ints), and its posture (two floats: what
 //                                       is left before it staggers, then its most). name: the int at that offset
 //                                       of the character is a row of the table (params line), whose int at that
-//                                       offset is a text of category n (messages line): its name, when it has one
-//     mark <label> icon=<icon> [+hostile] <byte@<hex>=<n>,...|u16@<hex>=<n>,...>...   one switch of the page: the
+//                                       offset is a text of category n (messages line): its name, when it has one;
+//                                       friends: another list (hops from the same base, then its entries' size), read
+//                                       by the +friend marks only, where the first one leaves the summoned ones out
+//     mark <label> icon=<icon> [+hostile|+neutral|+friend] <byte@<hex>=<n>,...|u16@<hex>=<n>,...>...   one switch of the page: the
 //                                       characters whose fields (in the character itself) hold one of the values;
-//                                       +hostile: enemies (health bars, the threat alert), a dead one not marked;
+//                                       +hostile: enemies (health bars, the threat alert);
+//                                       +neutral and +friend: the others (syntax::MarkSide); a dead one of the
+//                                       three not marked;
 //                                       +named / +unnamed: only the characters that have a name (the characters
 //                                       line's name=), or none
 //     overlayhide <place> bit:<n>        the Overlay page draws nothing while that bit of the byte there is set (one of
@@ -495,17 +499,22 @@ struct CharacterName {
     int category = 0;
 };
 
-struct Characters {
-    Place list;
+// A list of characters: where its begin and end pointers lie, and the size of an entry.
+struct CharacterList {
+    Place place;
     std::uint32_t entry = 0;
+};
+
+struct Characters {
+    CharacterList list;
     Place position, health, most; // from an entry (no base): hops, the first reading the character's pointer
     Place posture;                // the same: two floats, what is left before a stagger, then its most; no hops for none
     std::optional<CharacterName> name;
+    std::optional<CharacterList> friends; // friends=: the list the +friend marks read
 };
 
-struct MarkLine {
+struct MarkLine : syntax::MarkSide {
     std::string label, icon;
-    bool hostile = false;
     std::vector<ItemFilter> filters; // byte@ / u16@ of the character (of a +treasure mark: of the lot's row)
     enum class Named { Any, Named, Unnamed } named = Named::Any; // +named / +unnamed: by the characters line's name=
     std::vector<std::string> assets; // +asset: the assets line's objects whose name starts with one of them, not characters

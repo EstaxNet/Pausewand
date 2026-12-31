@@ -133,9 +133,9 @@ bool die(const xm::unreal::Reader& ue, std::uintptr_t set, const Health& health,
     return objects::callFilled(ue, *g_host, character, function, args, params).empty();
 }
 
-// The objects the hostiles line's function gives (its return value or out array): the player's enemies; empty if
-// it fails.
-std::unordered_set<std::uintptr_t> hostileObjects(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+// The objects the hostiles line's function gives (its return value or out array): the player's enemies; none if it cannot
+// be asked. "{range}" among its arguments: how far to look.
+std::optional<std::unordered_set<std::uintptr_t>> hostileObjects(const xm::unreal::Reader& ue, std::uintptr_t pawn, double rangeCm = kKillRangeCm)
 {
     std::unordered_set<std::uintptr_t> out;
     const std::uintptr_t object = g_calls.object(ue, g_hostiles->objectClass, pawn);
@@ -144,11 +144,11 @@ std::unordered_set<std::uintptr_t> hostileObjects(const xm::unreal::Reader& ue, 
         static bool told = false; // asked every second by the Overlay page
         if (!std::exchange(told, true))
             say(std::format("kill nearby enemies: no {}.{}", g_hostiles->objectClass, g_hostiles->function));
-        return out;
+        return std::nullopt;
     }
     std::vector<std::string> args;
     for (const std::string& word : g_hostiles->args) {
-        args.push_back(g_calls.argument(ue, word, pawn));
+        args.push_back(word == "{range}" ? std::format("{:.0f}", rangeCm) : g_calls.argument(ue, word, pawn));
         // An object of the character's it lacks (a main menu's stand-in pawn has no AI stub): it has no enemies, and
         // the game's search without it took 4 s each time, holding the Overlay page and the game's menu clicks.
         if (word.starts_with('{') && args.back() == "-")
@@ -156,7 +156,7 @@ std::unordered_set<std::uintptr_t> hostileObjects(const xm::unreal::Reader& ue, 
     }
     std::vector<std::uint8_t> params;
     if (!objects::callFilled(ue, *g_host, object, function, args, params).empty())
-        return out;
+        return std::nullopt;
     for (const auto& field : ue.fields(function)) {
         const auto array = field.type == "ArrayProperty" && (field.flags & (xm::unreal::kOutParm | xm::unreal::kReturnParm))
                                ? calls::arrayIn(params, field.offset)
@@ -322,7 +322,7 @@ void killNearby(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     g_state.walkAt = 0;
     look(ue, pawn, true, false);
     const auto here = objects::placeOf(ue, *g_host, pawn);
-    const auto hostile = g_hostiles && g_hostiles->equals.empty() ? hostileObjects(ue, pawn) : std::unordered_set<std::uintptr_t>{};
+    const auto hostile = listed(ue, pawn);
     const auto isEnemy = [&](std::uintptr_t set) {
         if (g_hostiles && !g_hostiles->equals.empty())
             return askedHostile(ue, pawn, characterOf(ue, set));
@@ -397,13 +397,16 @@ std::optional<bool> dead(const xm::unreal::Reader& ue, std::uintptr_t character)
     return found ? std::optional<bool>(found->second.value() <= 0) : std::nullopt;
 }
 
-std::function<bool(std::uintptr_t)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+std::function<bool(std::uintptr_t)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn, double rangeCm)
 {
     if (!g_hostiles)
         return [](std::uintptr_t) { return false; };
     if (!g_hostiles->equals.empty())
         return [&ue, pawn](std::uintptr_t character) { return askedHostile(ue, pawn, character); };
-    return [&ue, hostile = hostileObjects(ue, pawn)](std::uintptr_t character) {
+    auto found = hostileObjects(ue, pawn, rangeCm);
+    if (!found)
+        return nullptr;
+    return [&ue, hostile = std::move(*found)](std::uintptr_t character) {
         return hostile.contains(objects::follow(ue, *g_host, character, std::string_view(g_hostiles->fromCharacter)));
     };
 }
@@ -450,12 +453,11 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
     }).detach();
 }
 
-std::vector<std::uintptr_t> listed(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+std::unordered_set<std::uintptr_t> listed(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
     if (!g_hostiles || !g_hostiles->equals.empty())
         return {};
-    const auto found = hostileObjects(ue, pawn);
-    return {found.begin(), found.end()};
+    return hostileObjects(ue, pawn).value_or(std::unordered_set<std::uintptr_t>{});
 }
 
 } // namespace enemies

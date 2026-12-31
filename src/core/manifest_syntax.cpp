@@ -318,6 +318,16 @@ std::optional<Row> row(std::string_view rest, Pages pages, std::initializer_list
     return read;
 }
 
+std::optional<MarkSide> markSide(const Row& row, std::string& why)
+{
+    const MarkSide side{row.flags.contains("hostile"), row.flags.contains("neutral"), row.flags.contains("friend")};
+    if (side.hostile + side.neutral + side.ally > 1) {
+        why = "+hostile, +neutral or +friend, one of them";
+        return std::nullopt;
+    }
+    return side;
+}
+
 std::optional<Setting> setting(std::string_view rest, std::string& error)
 {
     Setting parsed;

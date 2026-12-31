@@ -147,9 +147,9 @@ struct HealthPath {
     std::size_t health = 0, most = 0;
 };
 
-struct MarkLine {
+struct MarkLine : syntax::MarkSide {
     std::string label, icon;
-    bool hostile = false, treasure = false;
+    bool treasure = false;
     bool shown = false;                           // only those the engine draws
     std::vector<std::string> presets;             // an object's presets hold one of them
     std::vector<std::string> classes;             // the game's names

@@ -56,6 +56,23 @@ inline Place placeAtFrame(const Place& seen, const std::optional<Place>& now)
     return now && std::hypot((*now)[0] - seen[0], (*now)[1] - seen[1], (*now)[2] - seen[2]) <= kFurthestMetres ? *now : seen;
 }
 
+// Point::countedWithin of a passer-by or an ally: gone, they walked away or turned on the player, nothing the session did.
+inline constexpr double kNeverCounted = -1;
+
+// The mark lines a look asks for: those switched `on`, and while a +neutral one is, the +hostile and +friend ones too (their
+// ids alone are kept), so that neither an enemy nor an ally is ever shown as a passer-by.
+template <typename Marks>
+std::vector<bool> linesToAsk(const std::vector<bool>& on, const Marks& marks)
+{
+    std::vector<bool> asked = on;
+    bool neutral = false;
+    for (std::size_t i = 0; i < marks.size(); ++i)
+        neutral = neutral || (on[i] && marks[i].side.neutral);
+    for (std::size_t i = 0; i < marks.size(); ++i)
+        asked[i] = on[i] || (neutral && marks[i].side.any());
+    return asked;
+}
+
 // How far `point` is from `place`.
 inline double metresFrom(const Place& place, const Point& point)
 {

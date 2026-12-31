@@ -2025,9 +2025,9 @@ std::string readEach(std::vector<std::string> args, ManifestEach& each)
 // A mark line's row: what it shows, and which objects it shows; none when a word of it does not read.
 std::optional<ManifestDetect> detectOf(const syntax::Row& row)
 {
-    ManifestDetect detect;
+    std::string ignored; // the row was read with its flags checked
+    ManifestDetect detect{syntax::markSide(row, ignored).value_or(syntax::MarkSide{})};
     detect.label = row.label;
-    detect.hostile = row.flags.contains("hostile");
     detect.treasure = row.flags.contains("treasure");
     detect.onMap = row.flags.contains("map");
     detect.held = row.flags.contains("held");
@@ -2242,7 +2242,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             row = syntax::row(rest, key == "button" ? syntax::Pages::PlayerOrWorld : syntax::Pages::Player, error);
             if (row && !(key == "hold"   ? syntax::onlyKnown(*row, {"regen", "off"}, {"effect", "grant", "clear"}, error)
                          : key == "scale" ? syntax::onlyKnown(*row, {}, {"saved"}, error)
-                         : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "treasure", "map", "held"}, error)
+                         : key == "mark" ? syntax::onlyKnown(*row, {"icon"}, {"hostile", "neutral", "friend", "treasure", "map", "held"}, error) && syntax::markSide(*row, error)
                                          : syntax::onlyKnown(*row, {"pick", "drawn"}, {}, error)))
                 row.reset();
             if (row && row->flags.contains("effect") && row->flags.contains("grant"))
@@ -2323,7 +2323,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (key == "mark") {
             auto detect = detectOf(*row);
             if (!detect)
-                return bad("mark <label> [icon=<name>] [+hostile] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
+                return bad("mark <label> [icon=<name>] [+hostile|+neutral|+friend] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]... "
                                     "[tagged <path> <name>]... [own <path>]... [value <path>] [title <path>] [loot <path> <table> lootitem <path>... [lootmoney <path> <name>]] [rarity <path>] [lowest <value>] [quest <value>] [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path> [posture <path> <max path>]]");
             manifest.detects.push_back(std::move(*detect));
         } else if (key == "recipes") {
@@ -2768,6 +2768,10 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += " icon=" + detect.icon;
         if (detect.hostile)
             text += " +hostile";
+        if (detect.neutral)
+            text += " +neutral";
+        if (detect.ally)
+            text += " +friend";
         if (detect.treasure)
             text += " +treasure";
         if (detect.onMap)

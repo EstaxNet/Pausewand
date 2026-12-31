@@ -284,7 +284,8 @@ hostiles <path from a character> <class> <function> [arguments]
 
 "Kill nearby enemies", beside super damage, kills the enemies within 40 m: the ones the game itself lists as the
 player's enemies, through a function returning (or giving out) an array of objects, each character matched by the
-object a path of fields leads to from it (its AI, say). Without a hostiles line, `tagged` says who is an enemy: an array
+object a path of fields leads to from it (its AI, say). `{range}` among the arguments is how far to look: 40 m here, the
+Overlay page's range there. Without a hostiles line, `tagged` says who is an enemy: an array
 of names a path from the enemies line's object leads to holds the name (the character's own list of whom it fights).
 With neither, the button is not offered: it would kill no one, so that townsfolk and quest characters are never caught.
 Every character has an object of the enemies line's class (an attribute set, a stats component), and its health is a
@@ -311,7 +312,7 @@ hostiles <+0x offsets> exe:0x<address> enemies=<most> [friends=<least>]
 
 It is called for every character around at each look of the Overlay page, with what the offsets lead to from the player's
 character, then from the other (8 bytes each), and answers a whole number: an enemy up to `enemies=`, a friend from
-`friends=`. The `+hostile` marks take the enemies only, the others whoever is none, and each marker its color: red for an
+`friends=`. The `+hostile` marks take the enemies only, the `+neutral` and `+friend` ones their own side alone, the others whoever is no enemy, and each marker its color: red for an
 enemy, yellow for the others, green for a friend. An address holds for one build of the game: the `build` line is needed, and
 on another build the function is not called. No "Kill nearby enemies" comes of it.
 
@@ -809,7 +810,7 @@ The functions a blueprint calls and the constants it passes: `ue bp` and `ue bpa
 ## Marking what is around the player
 
 ```
-mark <label> [icon=<name>] [+hostile] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]...
+mark <label> [icon=<name>] [+hostile|+neutral|+friend] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]...
      [tagged <path> <name>]... [own <path>]... [value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>]
      [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path> [posture <path> <max path>]]
 ```
@@ -869,6 +870,10 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   the game lists as the player's enemies, the object's actor tested; without one, the line's own conditions say who is an enemy (a `tagged` line).
   With such a line, the page has a Threat alert switch: an enemy within 20 m sets off two low beeps and a red warning
   at the top of the screen.
+- `+neutral`: characters neither for nor against the player, in yellow; its switch is off at first (a town is full of them).
+  It takes neither the player's character, nor one a `+hostile` line may mark (switched on or not), nor one another line
+  marks by one of their parts (a merchant, by their trade); a `bar` only leaves out the dead. `+friend`: allies, in green,
+  neither the player's character nor one a `+hostile` line may mark either. One of the three flags at most.
 - `icon=`: what the marker shows, in the line's color: `chest`, `gem` (a treasure), `sword`, `swords` (an enemy),
   `leaf`, `bag`, `scales` (a merchant), `flame` (a place to rest), `pin`, `bottle`, `drop`, `stone`, `rune`, `key`,
   `spirit`, `scroll`, `coin` (money) (another name is refused); a ring without. The map's marker is a pin.

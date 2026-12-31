@@ -8,11 +8,13 @@
 // detector. Drawn by the menu's overlay (SDK 1.2) while the menu is closed. What is shown, when and how is decided here,
 // once for every game (overlay_rules.hpp); a kit gives only what it reads from its engine, through a Source.
 
+#include "core/manifest_syntax.hpp"
 #include "module.hpp"
 #include "overlay_rules.hpp"
 #include "overlay_screen.hpp"
 
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <functional>
 #include <optional>
@@ -38,12 +40,14 @@ struct Mark {
     bool minimum = false;
     std::string description;
     bool mapOnly = false; // a line of the Map tab alone: no switch here, never asked for
+    xm::syntax::MarkSide side = {}; // what its points are to the player: their color
 };
 
-// A mark line's switch, its row said by its describe line, if any.
-inline Mark markOfLine(const std::string& label, const std::string& icon, bool minimum = false)
+// The switch of a kit's mark line, its row said by its describe line, if any.
+template <std::derived_from<xm::syntax::MarkSide> Line>
+Mark markOfLine(const Line& line, bool minimum = false)
 {
-    return {label, icon, minimum, xm::modules::describedOr(label, "Marked when it is near.")};
+    return {line.label, line.icon, minimum, xm::modules::describedOr(line.label, "Marked when it is near."), false, line};
 }
 
 // The switch of the map's marker, a kit's extra or a mark line of its own.

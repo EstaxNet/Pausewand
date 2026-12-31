@@ -11,6 +11,8 @@ date; until then, everything is under "Unreleased".
 
 ### Added
 
+- Overlay, every kit: a line can mark who is neither for nor against the player in yellow (`+neutral`, off at first) or their allies in green (`+friend`). Neither an enemy nor an ally is ever shown as a passer-by, their own lines switched off or not.
+- Memory kit: `characters` takes `friends=`, another list the `+friend` marks read, for a game whose first one leaves out those the player summons.
 - Auto loot has a tab of its own, for the games whose kit gives it: where to take from, theft, quest items, each item type (never, within the limits, always), the least value, the most weight, the least value for the weight, the least quality and the one always taken, the most of each item, the distance, combat and overload (what would overload the character is left too), a "Loot around me" button, and a message saying how many items were picked up. Its switch, shortcut and pin follow from the Player tab.
 - REDengine 3 kit: auto loot takes item by item (`holdeach` with `loot=`, the `inventory` and `items` lines' options).
 - REDengine 4 kit: auto loot takes item by item (`hold` with `loot=`, the `remove` line's options).
@@ -31,6 +33,7 @@ date; until then, everything is under "Unreleased".
 
 ### Fixed
 
+- Unreal kit: the overlay asks a game for its enemies as far as the page's range (`{range}` in the `hostiles` line), instead of 40 m whatever it is.
 - Every kit: the overlay's markers follow the characters at each frame. They were half a second to a second behind, metres away from someone running.
 - Inventory: with two items of the same name, checking one no longer checks the other, and the selection stays on the one chosen.
 - Saved positions, settings: a settings file that cannot be read is said on screen, once at each opening of the menu, when something would be saved, and in place of "Position saved" or "Forgotten".

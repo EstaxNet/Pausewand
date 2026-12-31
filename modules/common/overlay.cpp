@@ -175,18 +175,29 @@ Look lookByLine(const Asked& asked, std::vector<std::string>& lastError)
     Look look;
     look.read.resize(g_source.marks.size());
     std::unordered_set<std::string> marked;
+    const std::vector<bool> lines = linesToAsk(asked.lines, g_source.marks);
+    bool enemiesKnown = true; // a +hostile line not read: no passer-by this time, one of them may be an enemy
     for (std::size_t i = 0; i < g_source.marks.size(); ++i) {
-        if (!asked.lines[i])
+        const xm::syntax::MarkSide& side = g_source.marks[i].side;
+        if (!lines[i] || (side.neutral && !enemiesKnown))
             continue;
         std::string error;
         const auto before = static_cast<std::ptrdiff_t>(look.points.size());
         look.read[i] = g_source.points(i, asked.range, asked.minimum, look.points, error);
+        enemiesKnown = enemiesKnown && (look.read[i] || !side.hostile);
         const auto again = std::ranges::remove_if(look.points.begin() + before, look.points.end(),
                                                   [&](const Point& point) { return !point.id.empty() && marked.contains(point.id); });
         look.points.erase(again.begin(), again.end());
-        for (auto point = look.points.begin() + before; point != look.points.end(); ++point)
+        for (auto point = look.points.begin() + before; point != look.points.end(); ++point) {
             marked.insert(point->id);
+            if (side.peaceful())
+                point->countedWithin = kNeverCounted;
+        }
         sayChanged(lastError[i], look.read[i] ? "" : "mark " + g_source.marks[i].label + ": " + error);
+        if (!asked.lines[i]) { // asked for its ids alone
+            look.points.erase(look.points.begin() + before, look.points.end());
+            look.read[i] = false;
+        }
     }
     return look;
 }
@@ -259,6 +270,13 @@ void readView()
     }
 }
 
+// A line's color: what its points are to the player, else the page's order's.
+std::uint32_t colorOfLine(std::size_t line)
+{
+    const xm::syntax::MarkSide side = line < g_source.marks.size() ? g_source.marks[line].side : xm::syntax::MarkSide{};
+    return side.neutral ? screen::kNeutralColor : side.ally ? screen::kFriendColor : screen::lineColor(line);
+}
+
 // A point's color: its own, an enemy's, theft's, else its line's.
 std::uint32_t colorOf(const Point& point)
 {
@@ -266,7 +284,7 @@ std::uint32_t colorOf(const Point& point)
         return point.color;
     if (point.hostile)
         return screen::kHostileColor;
-    return point.stolen ? screen::kTheftColor : screen::lineColor(point.line);
+    return point.stolen ? screen::kTheftColor : colorOfLine(point.line);
 }
 
 // Where something the last look saw at `seen` is at this frame (placeAtFrame), by what the kit reads at Point::placeAt.
@@ -336,7 +354,7 @@ screen::Frame frameOf(const View& view, float width, float height, bool withPoin
     if (g_goal) // a line of its own, past the map marker's
         frame.marks.push_back(screen::goalMark(g_goal->x, g_goal->y, g_goal->z, g_goal->name, g_goal->count, g_source.marks.size() + 1));
     for (std::size_t l = 0; l < g_session.done().size(); ++l)
-        frame.summary.push_back({g_source.marks[l].label, g_session.done()[l], screen::lineColor(l)});
+        frame.summary.push_back({g_source.marks[l].label, g_session.done()[l], colorOfLine(l)});
     frame.walkedMetres = g_session.walked();
     return frame;
 }
@@ -373,7 +391,7 @@ void start(const PwHost* host, Source source)
     const bool sounds = PW_HAS(host, tone);
     screen::Page page;
     for (const Mark& mark : g_source.marks)
-        page.lines.push_back(mark.mapOnly ? screen::Line{} : screen::Line{mark.label, mark.description});
+        page.lines.push_back(mark.mapOnly ? screen::Line{} : screen::Line{mark.label, mark.description, !mark.side.neutral});
     page.extras = g_source.extras;
     page.minimum = std::ranges::any_of(g_source.marks, &Mark::minimum);
     page.minimumAtFirst = g_source.minimumAtFirst;

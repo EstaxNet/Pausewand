@@ -138,6 +138,16 @@ std::optional<Row> row(std::string_view rest, Pages pages, std::initializer_list
 bool onlyKnown(const Row& row, std::initializer_list<std::string_view> options, std::initializer_list<std::string_view> flags,
                std::string& unknown);
 
+// What a mark line's points are to the player, the same flags for every engine, one at most: +hostile (enemies: red, heard
+// by the threat alert), +neutral (yellow; a town is full of them: their switch is off at first) or +friend (green).
+struct MarkSide {
+    bool hostile = false, neutral = false, ally = false;
+    bool peaceful() const { return neutral || ally; }  // characters the player has no quarrel with
+    bool any() const { return hostile || peaceful(); } // the line marks characters, one of the three
+};
+// It from a mark line's flags; none, with `why`, when several are there.
+std::optional<MarkSide> markSide(const Row& row, std::string& why);
+
 // The first word or quoted phrase of `text`, and what follows it (trimmed); false when there is none.
 bool firstWord(std::string_view text, std::string& word, std::string& after);
 // Rows' labels, one word or a phrase in double quotes each (an order, world or section line's); false with `error`

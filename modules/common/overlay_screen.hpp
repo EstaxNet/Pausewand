@@ -52,6 +52,7 @@ struct Switches {
 // (the map's marker...), the Minimum value choice and the sounds' switches only when they apply.
 struct Line {
     std::string label, description;
+    bool onAtFirst = true;
 };
 struct Extra {
     const char* label;

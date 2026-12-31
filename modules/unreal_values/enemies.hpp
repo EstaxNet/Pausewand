@@ -12,6 +12,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 struct PwHost;
@@ -35,11 +36,12 @@ bool kill(const xm::unreal::Reader& ue, std::uintptr_t character, std::uintptr_t
 std::optional<bool> dead(const xm::unreal::Reader& ue, std::uintptr_t character);
 
 // Whether a character is one the game lists as the player's enemies now (the hostiles line's function, called once
-// here): a test for the characters of this moment. Always false without a hostiles line. The holder's thread.
-std::function<bool(std::uintptr_t character)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn);
+// here): a test for the characters of this moment. Always false without a hostiles line; empty when the game's list
+// could not be asked. The holder's thread.
+std::function<bool(std::uintptr_t character)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn, double rangeCm);
 
 // The enemies the hostiles line's function lists now, as it gives them (characters, or what stands for them); none
-// without such a line, or when it asks about each character instead. The holder's thread.
-std::vector<std::uintptr_t> listed(const xm::unreal::Reader& ue, std::uintptr_t pawn);
+// without such a line, when it asks about each character instead, or when it cannot be asked. The holder's thread.
+std::unordered_set<std::uintptr_t> listed(const xm::unreal::Reader& ue, std::uintptr_t pawn);
 
 } // namespace enemies

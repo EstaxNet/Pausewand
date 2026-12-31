@@ -425,7 +425,7 @@ void startOverlay(const PwHost* host)
         return;
     overlay::Source source;
     for (const xm::chrome::MarkLine& mark : g_manifest->marks)
-        source.marks.push_back(overlay::markOfLine(mark.label, mark.icon));
+        source.marks.push_back(overlay::markOfLine(mark));
     if (g_manifest->mapMarker)
         source.marks.push_back({overlay::kMapMarker, "pin", false, overlay::kMapMarkerLine});
     source.view = overlayView;

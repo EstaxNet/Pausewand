@@ -50,6 +50,7 @@ struct Found {
     Point point;
     std::uintptr_t object = 0;
     std::int32_t index = -1; // its index in the object table: another object made at its address is not it
+    std::uintptr_t actor = 0; // the object, or the actor it is a part of
 };
 
 Sources g_sources;
@@ -349,7 +350,7 @@ overlay::Place markedAt(const std::array<double, 3>& at)
 
 // What a candidate is now: the point it makes, or none (freed, out of range, used up, switched off, below the minimum
 // value, dead).
-std::optional<Found> pointOf(const xm::unreal::Reader& ue, const Candidate& candidate, const std::array<double, 3>& here,
+std::optional<Found> pointOf(const xm::unreal::Reader& ue, std::uintptr_t pawn, const Candidate& candidate, const std::array<double, 3>& here,
                              const overlay::Asked& asked, const std::function<bool(std::uintptr_t)>& hostile, const Attitudes& attitudes)
 {
     const std::uintptr_t object = candidate.object;
@@ -358,13 +359,23 @@ std::optional<Found> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
         return std::nullopt;
     const auto& [actor, at] = *there;
     const auto attitude = attitudes.find(actor);
-    // Whether a line may take this character: by the game's number when it is known, its enemies +hostile lines' only;
-    // else a +hostile line asks the game's list of enemies, and without one its conditions alone say who is one (a line
-    // without any marks no one: the player's own character would pass).
+    // Whether a line may take this character: by the game's number when it is known, its enemies +hostile lines' only, a
+    // +neutral or +friend line its own side alone; else a +hostile line asks the game's list of enemies, and without one
+    // its conditions alone say who is one (a line without any marks no one: the player's own character would pass).
+    const auto enemyBy = [&](const xm::ManifestDetect& line) { return g_sources.hostile ? hostile && hostile(actor) : !line.conditions.empty(); };
+    // The game not asked yet (the first seconds after a load) or not answering: any of them may be an enemy.
+    const bool enemiesUnknown = g_sources.attitude || (g_sources.hostile && !hostile);
     const auto takes = [&](const xm::ManifestDetect& line) {
         if (attitude != attitudes.end())
-            return line.hostile == (attitude->second == Side::Enemy);
-        return !line.hostile || (g_sources.hostile ? hostile && hostile(actor) : !line.conditions.empty());
+            return line.neutral ? attitude->second == Side::Neutral
+                   : line.ally  ? attitude->second == Side::Friend
+                                : line.hostile == (attitude->second == Side::Enemy);
+        if (!line.peaceful())
+            return !line.hostile || enemyBy(line);
+        // A passer-by or an ally: neither the player's character nor one a +hostile line may mark, switched on or not.
+        return actor != pawn && std::ranges::none_of(*candidate.lines, [&](std::size_t l) {
+            return g_lines[l].hostile && passes(ue, object, g_lines[l]) && (enemiesUnknown || enemyBy(g_lines[l]));
+        });
     };
     // The first line it passes; a line switched off keeps it from the next ones (rare equipment is no plain item),
     // an enemy excepted: a boss is one of the enemies while its own line is off.
@@ -426,12 +437,13 @@ std::optional<Found> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
         const float now = numberAt(ue, object, line.barPath), most = numberAt(ue, object, line.barMaxPath);
         if (now <= 0)
             return std::nullopt; // dead
-        point.bar = most > 0 ? std::clamp(now / most, 0.0f, 1.0f) : 1.0f;
+        if (!line.neutral) // a passer-by's health is not drawn
+            point.bar = most > 0 ? std::clamp(now / most, 0.0f, 1.0f) : 1.0f;
     }
     if (!line.posturePath.empty())
         if (const float most = numberAt(ue, object, line.postureMaxPath); most > 0)
             point.posture = std::clamp(numberAt(ue, object, line.posturePath) / most, 0.0f, 1.0f);
-    return Found{std::move(point), object, candidate.index};
+    return Found{std::move(point), object, candidate.index, actor};
 }
 
 // What the player's recipes lack (the herbalist's), asked again every 30 s while it is on.
@@ -547,8 +559,8 @@ void askCharacter(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 std::function<bool(std::uintptr_t)> hostileTest(const xm::unreal::Reader& ue, std::uintptr_t pawn, const overlay::Asked& asked)
 {
     for (std::size_t l = 0; l < g_lines.size(); ++l)
-        if (g_lines[l].hostile && asked.lines[l])
-            return g_sources.hostile ? g_sources.hostile(ue, pawn) : nullptr;
+        if (g_lines[l].any() && asked.lines[l])
+            return g_sources.hostile ? g_sources.hostile(ue, pawn, asked.range * objects::kCmPerMetre) : nullptr;
     return nullptr;
 }
 
@@ -562,6 +574,16 @@ std::optional<Point> markerPoint(const xm::unreal::Reader& ue, std::uintptr_t pa
     const auto [x, y, z] = markedAt({toX, toY, toZ == 0 ? here[2] : toZ});
     return Point{.x = x, .y = y, .z = z, .title = xm::tr(overlay::kMapMarker),
                  .line = g_lines.size(), .color = overlay::kMapMarkerColor, .pinned = true};
+}
+
+// A passer-by another line marks by one of their parts (a merchant, by their trade) is left to it.
+void leavePassersBy(std::vector<Found>& points)
+{
+    std::unordered_set<std::uintptr_t> marked;
+    for (const Found& found : points)
+        if (!g_lines[found.point.line].neutral)
+            marked.insert(found.actor);
+    std::erase_if(points, [&](const Found& found) { return g_lines[found.point.line].neutral && marked.contains(found.actor); });
 }
 
 // What the mark lines name around the player, now; only where the character is, without asked.points; none while it is
@@ -596,8 +618,9 @@ std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t p
     const unsigned long long recipesAt = GetTickCount64();
     std::vector<Found> points;
     for (const Candidate& candidate : g_candidates)
-        if (auto point = pointOf(ue, candidate, *here, asked, hostile, attitudes))
+        if (auto point = pointOf(ue, pawn, candidate, *here, asked, hostile, attitudes))
             points.push_back(std::move(*point));
+    leavePassersBy(points);
     const unsigned long long pointsAt = GetTickCount64();
     static unsigned long long lookedAt = 0;
     seen.done = usedUp(ue, points, asked, started - lookedAt < kFollowedMs);
@@ -987,7 +1010,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
     g_lines = lines;
     overlay::Source source;
     for (const xm::ManifestDetect& line : lines)
-        source.marks.push_back(overlay::markOfLine(line.label, line.icon, true));
+        source.marks.push_back(overlay::markOfLine(line, true));
     source.minimumAtFirst = 0;
     if (g_sources.marker)
         source.extras.push_back({overlay::kMapMarker, overlay::kMapMarkerLine, &g_marker});

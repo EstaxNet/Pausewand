@@ -523,14 +523,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return said("summon <group> <label> <calls>");
             manifest.summonRows.push_back({tile->label, tile->payload, {}, {}, 0, order, group});
         } else if (key == "mark") {
-            constexpr const char* usage = "mark <label> icon=<icon> [+hostile] [+treasure] <TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>], or pins";
-            const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {"hostile", "treasure"}, why);
-            if (!row || row->option("icon").empty())
+            constexpr const char* usage = "mark <label> icon=<icon> [+hostile|+neutral|+friend] [+treasure] <TSQ_ query> [<Class>,...] [if <Getter>] [unless <Getter>], or pins";
+            const auto row = syntax::row(rest, syntax::Pages::Player, {"icon"}, {"hostile", "neutral", "friend", "treasure"}, why);
+            const auto side = row ? syntax::markSide(*row, why) : std::nullopt;
+            if (!side || row->option("icon").empty())
                 return said(usage);
-            MarkLine mark;
+            MarkLine mark{{}, *side};
             mark.label = row->label;
             mark.icon = row->option("icon");
-            mark.hostile = row->flags.contains("hostile");
             mark.treasure = row->flags.contains("treasure");
             if (!markTarget(row->payload, mark))
                 return bad(usage);
