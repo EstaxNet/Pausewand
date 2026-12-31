@@ -1319,6 +1319,7 @@ std::string Menu::renamedSettings(std::string_view text) const
         {"No debuffs", "Immune to status effects"},
         {"Stealth", "Invisibility"},
         {"Invisible", "Invisibility"},
+        {"Skip intro logos", "Skip the start screens"},
     };
     // A row that went to another page, 2026-12-30: whole keys.
     static constexpr std::pair<std::string_view, std::string_view> kMoved[] = {{"Player/Auto loot", "Auto loot/Auto loot"}};

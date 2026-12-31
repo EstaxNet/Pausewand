@@ -21,6 +21,7 @@
 #include "core/report.hpp"
 #include "core/scan.hpp"
 #include "core/scripts.hpp"
+#include "core/start_patches.hpp"
 #include "core/theme.hpp"
 #include "core/utf16_text.hpp"
 #include "pack/pack.hpp"
@@ -2676,6 +2677,13 @@ static void eachLines()
         CHECK(loot.bag() && loot.answered() && loot.open == (std::vector<std::string>{"Draw", "2"}) && loot.questIs && loot.questIs->field == "Rarity" &&
               loot.questIs->value == 8 && loot.full && loot.full->field == "Pack/TooMuch" && loot.load && loot.load->field == "Pack/Held" && loot.limit && loot.count && loot.count->field == "Many" && loot.owned == "Theirs" && casks->eaches[0].onArgs.size() == 5 && !crates->eaches[0].loot->answered());
     }
+    // A weight the game keeps nowhere: a function of an object of the character's gives it.
+    const auto weighed = [&](std::string_view load) {
+        return parseManifest(std::format("each A Item_C Take loot=ground item=A full=Heavy load={} limit=Pack/Most near 5\n", load), error);
+    };
+    CHECK(weighed("Pack/Weight()") && weighed("Pack/Weight()")->eaches[0].loot->load->field == "Pack/Weight()");
+    for (const char* wrong : {"Weight()", "Pack/()", "/Weight()", "()", "Pack//()"})
+        CHECK(!weighed(wrong) && error.contains("load="));
     CHECK(ManifestEach::inWord("{item>Find}", ManifestEach::kItemAsked) == "Find" && !ManifestEach::inWord("{item>}", ManifestEach::kItemAsked) &&
           !ManifestEach::inWord("{item>Find", ManifestEach::kItemAsked) && !ManifestEach::inWord("{item/Find}", ManifestEach::kItemAsked));
     CHECK(parseManifest("each A Item_C Take loot=ground item=A quest=Rarity:8 near 5\n", error));
@@ -4122,6 +4130,14 @@ static void red4Manifest()
     CHECK(!red4Lines("button Open $s = T.Find(game, 1); $s.QueueEvent(new Open Stash)\n") && error.find("new takes") != std::string::npos);
     CHECK(!red4Lines("title Give(1,,2)\n") && error.find("empty argument") != std::string::npos); // checked as calls
     CHECK(!xm::red4::parseManifest("game G\nexe G.exe\nengine redengine4\n", error) && error.find("addresses") != std::string::npos);
+    // The menu's own page's patches: what the game does before any save.
+    const std::string redHead = "game G\nexe G.exe\nengine redengine4\naddresses g.json\nbase Wait +code 40 53\nbase Data 48 8B 05 ?? ?? ?? ??\n";
+    const auto patched = xm::red4::parseManifest(redHead + "patch pausewand \"Skip the logos\" Wait+2 B0 01\n", error);
+    CHECK(patched && patched->startPatches.patches.size() == 1 && patched->startPatches.patches[0].pausewand && patched->startPatches.patches[0].place.offset == 2 && patched->startPatches.bases.size() == 2);
+    CHECK(!xm::red4::parseManifest(redHead + "patch pausewand Skip Missing 90\n", error) && error.contains("no base line named Missing"));
+    CHECK(!xm::red4::parseManifest(redHead + "patch pausewand Skip Data 90\n", error) && error.contains("is no code"));
+    for (const char* wrong : {"patch Skip Wait 90\n", "patch world Skip Wait 90\n", "patch pausewand Skip +menuopen Wait 90\n", "patch pausewand Skip Wait 9\n"})
+        CHECK(!xm::red4::parseManifest(redHead + wrong, error) && error.contains("patch pausewand <label>"));
     CHECK(!red4Lines("button Broken player.Heal\n") && error.find("line 5") != std::string::npos);
     CHECK(!red4Lines("gold Give(1,,2)\n") && error.find("empty argument") != std::string::npos);
     CHECK(!red4Lines("button X a.b.C()\n"));
@@ -7435,6 +7451,58 @@ void piecesAndSections()
 std::set<std::string> g_tilePictures; // what the fake host below keeps
 int g_tilesForgotten = 0;
 
+// What the game does before its first picture: the lines read by each kit, what is kept of them, the code written.
+void startPatches()
+{
+    std::string error;
+    const std::string lines = "base Films +code 40 53\npatch pausewand \"Skip the logos\" Films+2 EB\n";
+    const auto one = [](const auto& manifest) {
+        return manifest && manifest->startPatches.bases.size() == 1 && manifest->startPatches.patches.size() == 1 &&
+               manifest->startPatches.patches[0].place.offset == 2;
+    };
+    CHECK(one(xm::cry::parseManifest("exe G.exe\nengine cryengine\n" + lines, error)));
+    CHECK(one(xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\n" + lines, error)));
+    CHECK(one(xm::parseManifest("game G\nexe G.exe\n" + lines, error)));
+    // Past its signature (two bytes), or within: the last can be written in another build of the game.
+    const auto past = [&](std::string_view patch) {
+        const auto manifest = xm::parseManifest(std::format("game G\nexe G.exe\nbase Films +code 40 53\npatch pausewand Skip {}\n", patch), error);
+        CHECK(manifest.has_value());
+        return manifest && xm::memory::pastSignature(manifest->startPatches);
+    };
+    CHECK(past("Films+2 EB") && past("Films+1 EB 00") && !past("Films+1 EB") && !past("Films EB 00"));
+    const std::string baseless = "patch pausewand Skip Films EB\n";
+    CHECK(!xm::cry::parseManifest("exe G.exe\nengine cryengine\n" + baseless, error) && error.contains("no base line named Films"));
+    CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\n" + baseless, error) && error.contains("no base line named Films"));
+    CHECK(!xm::parseManifest("game G\nexe G.exe\n" + baseless, error) && error.contains("no base line named Films"));
+
+    const std::vector<std::uint8_t> bytes{0x0A, 0xFF};
+    CHECK(xm::bytes::toHex(bytes.data(), bytes.size()) == "0AFF" && xm::bytes::ofHex("0AfF") == bytes && xm::bytes::ofHex("")->empty());
+    CHECK(!xm::bytes::ofHex("0AF") && !xm::bytes::ofHex("0G") && !xm::bytes::ofHex("-1"));
+
+    using namespace xm::start_patches;
+    const Found found{"game.dll", "6754A3F1-123456789", {{true, 0x1F, {0x74, 0x1E}, {0xEB, 0x1E}, "40 53+2"}, {false, 0, {0x40}, {0xC3}, "40 53+0"}}};
+    CHECK(read(toText(found)) == found);
+    CHECK(read("\t1-2\n") == Found({"", "1-2", {}})); // the executable's own code, no line left
+    for (const char* wrong : {"", "g.dll\n", "g.dll\t\n", "g.dll\t1-2", "g.dll\t1-2\nyes\t1F\t74\tEB\tx\n", "g.dll\t1-2\non\t1F\t74\tEB\n",
+                              "g.dll\t1-2\non\t1G\t74\tEB\tx\n", "g.dll\t1-2\non\t1F\t74\tEB90\tx\n", "g.dll\t1-2\non\t1F\t7\tE\tx\n",
+                              "g.dll\t1-2\non\t1F\t\t\tx\n", "g.dll\t1-2\non\t123456789\t74\tEB\tx\n"})
+        CHECK(!read(wrong));
+
+    constexpr std::size_t kPage = 4096;
+    auto* const code = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, kPage, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    CHECK(code != nullptr);
+    if (!code)
+        return;
+    const auto library = reinterpret_cast<std::uintptr_t>(code);
+    const Patch patch{true, 4, {0x74, 0x1E}, {0xEB, 0x1E}, ""};
+    CHECK(!put(library, patch, true) && code[4] == 0); // neither the game's bytes nor ours: left alone
+    code[4] = 0x74, code[5] = 0x1E;
+    CHECK(put(library, patch, true) == xm::detour::Patched::Written && code[4] == 0xEB);
+    CHECK(!put(library, patch, true)); // there already
+    CHECK(put(library, patch, false) == xm::detour::Patched::Written && code[4] == 0x74);
+    VirtualFree(code, 0, MEM_RELEASE);
+}
+
 // A map's tiles past the memory they may take: none of those on screen let go (read again for ever), the others are.
 void mapTileBudget()
 {
@@ -7700,6 +7768,7 @@ int main()
     overlayRules();
     actionChoices();
     mapTileBudget();
+    startPatches();
 
     std::printf(failures ? "%d failure(s)\n" : "core tests ok\n", failures);
     return failures != 0;

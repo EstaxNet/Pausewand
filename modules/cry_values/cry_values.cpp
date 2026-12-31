@@ -24,6 +24,7 @@
 #include "../common/clock.hpp"
 #include "../common/factor_choice.hpp"
 #include "../common/sections.hpp"
+#include "../common/start_patches.hpp"
 #include "../common/title_state.hpp"
 #include "../common/fov.hpp"
 #include "../common/free_camera.hpp"
@@ -1820,6 +1821,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     addAutoLoot(host);
     if (!g_manifest->summons.empty())
         addSummons(host);
+    xm::modules::addStartPatches(host, g_manifest->startPatches, g_manifest->script);
     std::thread(work).detach();
     if (!g_manifest->freeCamera.empty())
         std::thread(driveFreeCamera).detach();

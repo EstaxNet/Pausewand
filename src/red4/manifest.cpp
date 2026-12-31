@@ -399,6 +399,8 @@ std::string crossLineError(const Manifest& manifest)
     if (std::ranges::any_of(manifest.marks, &MarkLine::pins) &&
         (!manifest.mapPins || std::ranges::none_of(manifest.mapPins->kinds, &syntax::PinKind::ends)))
         return "mark ... pins needs the map pins line and a map pin line with +done";
+    if (std::string wrong = memory::startPatchesError(manifest.startPatches); !wrong.empty())
+        return wrong;
     if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "redengine4" || manifest.addresses.empty())
         return "a REDengine 4 manifest needs game, exe, engine redengine4 and addresses";
     return {};
@@ -597,6 +599,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             } else {
                 return said("map <mesh|blocks|pins|pin> ...");
             }
+        } else if (memory::startPatchKey(key)) {
+            if (std::string usage = memory::addStartPatch(key, rest, manifest.startPatches, why); !usage.empty())
+                return said(std::move(usage));
         } else if (key == "group") {
             std::string type, group;
             if (!syntax::firstWord(rest, type, group) || group.empty() || !(identifier(type) || recordName(type)))

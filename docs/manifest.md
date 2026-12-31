@@ -409,7 +409,8 @@ each "Auto loot" BP_Crate_C+ Pack>Move_Item {item} - 0 {bag} false loot=chests i
 - `leave=`: bools, numbers and lists of the object: one true, not 0, or holding something, and it is left alone (a lock, what its opening
   sets off).
 - `owned=`, `combat=`: as above; `full=` a bool of the character's, true while they carry too much.
-- `load=`, `limit=`: with `full=`, the weight the character carries and the most without that: numbers of theirs (`Pack/Held`), or read
+- `load=`, `limit=`: with `full=`, the weight the character carries and the most without that: numbers of theirs (`Pack/Held`), what a function
+  without arguments of an object of theirs returns (`Pack/Get_Weight()`), or read
   natively (`{pawn>+0x230>+0x1A8}`, or `{exe>+0xABCD40>+0x18}` from the executable's base, both floats).
 - `count=`: how many a row stands for, a number of its own (without a bag, a number of the object's); below the most of each item, a
   stack is taken whole.
@@ -1264,6 +1265,26 @@ every 3 s for two minutes after the game starts (a main menu's text is made a mo
 version 1.0.0
 gameversion TextBlock:VersionLabel Text
 ```
+
+## The game's first screens
+
+```
+base FirstFilms +code 48 89 5C 24 10 55 56 57 48 8D 6C 24 90 48 81 EC 70 01 00 00
+patch pausewand "Skip the start screens" FirstFilms C3
+```
+
+- `base <name> +code <signature>`: a place in the game's own code, found by its bytes (`??` for any): the signature's first match.
+- `patch pausewand <label> <base>[+<hex>] <hex byte>...`: a switch of the Pausewand page writing those bytes there while on, the code's
+  own given back when off. Several lines of one label make one switch.
+
+For what the game does before any save: here the films an Unreal game plays as it starts (`C3` returns at once). The function left out must
+leave behind what its caller reads: an answer it would have filled is emptied, or the game closes.
+
+These films are often asked for before the first picture, thus before the modules run. The menu keeps the places found in the player's
+settings (`start/<exe>.txt`) and writes the switches left on as soon as the game's code is loaded, in the very same build only: a switch
+just turned on, or a game just updated, may show its screens once more. When a patch writes past its signature's bytes, none is written in
+another build than the manifest's `build` line: a longer signature, reaching the bytes replaced, holds across updates. The same lines and
+the same file serve the [REDengine 3](redengine3.md), [REDengine 4](redengine4.md) and [CryEngine](cryengine.md) kits.
 
 ## The title screen
 

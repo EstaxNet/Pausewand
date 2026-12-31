@@ -10,7 +10,6 @@
 #include "core/guarded.hpp"
 #include "core/imports.hpp"
 #include "core/own_memory.hpp"
-#include "core/pattern.hpp"
 #include "core/tick_queue.hpp"
 #include "core/tree_nodes.hpp"
 #include "core/utf16_text.hpp"
@@ -302,14 +301,7 @@ std::optional<std::string> install()
 
 std::uintptr_t findInGame(const std::string& signature)
 {
-    const std::vector<int> pattern = parsePattern(signature);
-    std::uintptr_t found = 0;
-    if (g_game && !pattern.empty())
-        executable::eachCodeRegion(g_game, [&](std::span<const std::uint8_t> code) {
-            found = reinterpret_cast<std::uintptr_t>(findPattern(code, pattern));
-            return found != 0;
-        });
-    return found;
+    return executable::find(g_game, signature);
 }
 
 void setGameParts(GameParts parts)

@@ -47,6 +47,14 @@ GetForegroundWindowFn g_getFocus = nullptr;
 GetCursorPosFn g_getCursorPos = nullptr;
 using SetCursorFn = HCURSOR(WINAPI*)(HCURSOR);
 SetCursorFn g_setCursor = nullptr;
+using ClipCursorFn = BOOL(WINAPI*)(const RECT*);
+using SetCursorPosFn = BOOL(WINAPI*)(int, int);
+using SetForegroundWindowFn = BOOL(WINAPI*)(HWND);
+ClipCursorFn g_clipCursor = nullptr;
+SetCursorPosFn g_setCursorPos = nullptr;
+SetForegroundWindowFn g_setForegroundWindow = nullptr;
+using SetWindowPosFn = BOOL(WINAPI*)(HWND, HWND, int, int, int, int, UINT);
+SetWindowPosFn g_setWindowPos = nullptr;
 // The cursor the game last asked for: none shown while the menu is open (it draws its own pointer), given back after.
 std::atomic<HCURSOR> g_gameCursor{nullptr};
 std::atomic<bool> g_gameCursorKnown{false};
@@ -316,6 +324,35 @@ BOOL WINAPI getCursorPos(LPPOINT point)
     return TRUE;
 }
 
+// Whether the game is only made to believe it is in front, the player using another window: their mouse and their window
+// are theirs. A game that thinks it is in front takes the mouse back at each frame, and keeps its window over all the
+// others (2026-12-30: the player had to kill one).
+bool playerElsewhere()
+{
+    return g_pretendActive && GetForegroundWindow() != g_window;
+}
+
+BOOL WINAPI clipCursor(const RECT* area)
+{
+    return playerElsewhere() ? TRUE : g_clipCursor(area);
+}
+
+BOOL WINAPI setCursorPos(int x, int y)
+{
+    return playerElsewhere() ? TRUE : g_setCursorPos(x, y);
+}
+
+BOOL WINAPI setForegroundWindow(HWND window)
+{
+    return playerElsewhere() ? TRUE : g_setForegroundWindow(window);
+}
+
+// Moved and sized as asked, but not put over the player's window.
+BOOL WINAPI setWindowPos(HWND window, HWND after, int x, int y, int width, int height, UINT flags)
+{
+    return g_setWindowPos(window, after, x, y, width, height, playerElsewhere() ? flags | SWP_NOZORDER | SWP_NOACTIVATE : flags);
+}
+
 // Classic keyboard and mouse messages, in case the game does not use Raw Input.
 // WM_SYSKEYDOWN passes: Alt+F4 must always close the game.
 LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -323,8 +360,12 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     // While made active, the real deactivations (the player using another window) are held back:
     // otherwise the game drops its keyboard focus and ignores the posted keys.
     if (g_pretendActive && ((message == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE)
-                            || (message == WM_ACTIVATEAPP && !wParam) || message == WM_KILLFOCUS))
+                            || (message == WM_ACTIVATEAPP && !wParam) || message == WM_KILLFOCUS)) {
+        // The game, not told, would not let the mouse out, nor another window over its own.
+        ClipCursor(nullptr);
+        SetWindowPos(g_window, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return 0;
+    }
     if (message == WM_CLOSE)
         g_closeAsked = true;
     if (g_blocked && message == WM_MOUSEWHEEL && !g_rawMouse && !g_rawSeen)
@@ -446,6 +487,10 @@ static bool hookInputImports(void* module)
     hookImport("user32.dll", "GetActiveWindow", 0, &getActiveWindow, g_getActiveWindow, module);
     hookImport("user32.dll", "GetFocus", 0, &getFocus, g_getFocus, module);
     hookImport("user32.dll", "SetCursor", 0, &setCursor, g_setCursor, module);
+    hookImport("user32.dll", "ClipCursor", 0, &clipCursor, g_clipCursor, module);
+    hookImport("user32.dll", "SetCursorPos", 0, &setCursorPos, g_setCursorPos, module);
+    hookImport("user32.dll", "SetForegroundWindow", 0, &setForegroundWindow, g_setForegroundWindow, module);
+    hookImport("user32.dll", "SetWindowPos", 0, &setWindowPos, g_setWindowPos, module);
     // XInputGetState is ordinal 2 in xinput1_3 and 1_4; xinput9_1_0 is imported by name.
     reads |= hookImport("xinput1_4.dll", "XInputGetState", 2, &xinputGetState, g_xinputGetState, module);
     reads |= hookImport("xinput1_3.dll", "XInputGetState", 2, &xinputGetState, g_xinputGetState, module);

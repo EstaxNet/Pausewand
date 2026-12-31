@@ -6,8 +6,9 @@
 // A place as the game's FVector: its bytes, 12 (floats, Unreal 4) or 24 (doubles, Unreal 5), and their text in the
 // player's saved positions: hex, two digits a byte. That format is in players' files: it does not change. Header only.
 
+#include "core/bytes.hpp"
+
 #include <array>
-#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -61,13 +62,7 @@ inline std::optional<std::vector<std::uint8_t>> bytesFrom(std::string hex)
         hex.pop_back();
     if (hex.size() != 2 * kFloats && hex.size() != 2 * kDoubles)
         return std::nullopt;
-    std::vector<std::uint8_t> bytes(hex.size() / 2);
-    for (std::size_t i = 0; i < bytes.size(); ++i) {
-        const char* const at = hex.data() + 2 * i;
-        if (const auto [end, failure] = std::from_chars(at, at + 2, bytes[i], 16); failure != std::errc{} || end != at + 2)
-            return std::nullopt;
-    }
-    return bytes;
+    return xm::bytes::ofHex(hex);
 }
 
 } // namespace positions

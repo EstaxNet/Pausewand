@@ -3,6 +3,7 @@
 
 #include "unreal/inventory.hpp"
 
+#include "core/bytes.hpp"
 #include "core/i18n.hpp"
 #include "core/manifest_syntax.hpp"
 #include "core/menu.hpp"
@@ -310,9 +311,7 @@ std::string Inventory::makeHandle(Reader& ue, std::uintptr_t owner, std::uintptr
                                   {.definition = definition, .owner = owner}, &bytes);
         !failed.empty())
         return failed;
-    handle.clear();
-    for (const std::uint8_t byte : bytes)
-        handle += std::format("{:02X}", byte);
+    handle = bytes::toHex(bytes.data(), bytes.size());
     return handle.empty() ? "error: the handle call returns nothing" : "";
 }
 
@@ -1182,8 +1181,7 @@ void Inventory::add(const CatalogItem& item, int count)
                 failed = "catalog row no longer the item's";
             if (failed.empty()) {
                 std::memcpy(row.data() + rowCountOffset_, &count, 4);
-                for (const std::uint8_t byte : row)
-                    slots.row += std::format("{:02X}", byte);
+                slots.row = bytes::toHex(row.data(), row.size());
             }
         } else if (failed.empty() && manifest_.handles()) {
             failed = makeHandle(ue, inventory, item.definition, slots.handle);

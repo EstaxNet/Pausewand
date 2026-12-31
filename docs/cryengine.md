@@ -94,6 +94,7 @@ longer Lua stays readable.
 | `show <label> <Lua>` | A value read once a second, shown on the Player page (and pinnable). |
 | `gold <Lua>` | Adds `{count}` money: the Player page's *Gold to add*. A negative count takes some away, when the Lua says how. |
 | `currency <word>` | The money's name, in the game's words (`groschen`, `dust`): the gold line's row becomes *Groschen to add* and its notices *Added 50 groschen*, *Removed 5 groschen*. These texts go in the game's translations file. Without it, *Gold to add*. |
+| `base <name> +code <signature>`, `patch pausewand <label> <base>[+<hex>] <hex byte>...` | A place in the game's own code, found by its bytes, and a switch of the Pausewand page writing others there while on: [the game's first screens](manifest.md#the-games-first-screens). |
 | `describe <row> <text>` | The explanation under that row. |
 | `section <title> <row text>...` | Those rows under a heading the player opens and closes, on the page they are on (several lines with the same title add to it; on a page in sections, the rows none names show under "Other"). The title is translated like a row's text. See [sections](manifest.md#sections). |
 | `speed <Lua>` | The World page's *Game speed*, x0.25 to x4: sets the game's speed to `{speed}`, given again after each load. With it comes *Pause while the menu is open*, a switch (off at first) stopping the game for as long as the menu is open. |

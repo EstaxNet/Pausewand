@@ -25,7 +25,7 @@ add_library(imgui STATIC
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_compile_options(imgui PRIVATE /W0)
 
-add_library(xm_core STATIC src/core/anticheat.cpp src/core/build.cpp src/core/detour.cpp src/core/imports.cpp src/core/manifest_syntax.cpp src/core/menu.cpp src/core/mod_loader.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/report.cpp src/core/scan.cpp src/core/scripts.cpp src/core/i18n.cpp src/core/log_codes.cpp src/core/theme.cpp src/core/tick_queue.cpp src/core/utf16_text.cpp src/core/weights.cpp)
+add_library(xm_core STATIC src/core/anticheat.cpp src/core/build.cpp src/core/detour.cpp src/core/imports.cpp src/core/manifest_syntax.cpp src/core/menu.cpp src/core/mod_loader.cpp src/core/pattern.cpp src/core/pixels.cpp src/core/report.cpp src/core/scan.cpp src/core/scripts.cpp src/core/start_patches.cpp src/core/i18n.cpp src/core/log_codes.cpp src/core/theme.cpp src/core/tick_queue.cpp src/core/utf16_text.cpp src/core/weights.cpp)
 target_include_directories(xm_core PUBLIC src)
 
 # Pausewand.pak: the compressed store of modules, packs, fonts and settings (Windows' own compression).
@@ -44,7 +44,7 @@ add_library(xm_view STATIC src/view/menu_view.cpp src/view/image.cpp)
 target_link_libraries(xm_view PUBLIC xm_core imgui ole32 windowscodecs)
 target_compile_definitions(xm_view PRIVATE NOMINMAX)
 
-add_library(Pausewand SHARED src/host/dllmain.cpp src/host/d3d12_overlay.cpp src/host/tone.cpp src/host/diagnostic.cpp src/host/files.cpp src/host/iat.cpp src/host/input_guard.cpp
+add_library(Pausewand SHARED src/host/dllmain.cpp src/host/d3d12_overlay.cpp src/host/tone.cpp src/host/diagnostic.cpp src/host/early_patches.cpp src/host/files.cpp src/host/iat.cpp src/host/input_guard.cpp
     src/host/log.cpp src/host/modules.cpp src/host/nav_input.cpp)
 target_include_directories(Pausewand PRIVATE sdk)
 set_target_properties(Pausewand PROPERTIES SUFFIX ".asi")
@@ -90,7 +90,7 @@ target_link_libraries(xm_core PRIVATE Zydis) # core/detour: whole instructions m
 # shared by the player module and creator tools.
 add_library(xm_unreal STATIC src/unreal/reader.cpp src/unreal/manifest.cpp src/unreal/calls.cpp src/unreal/holder.cpp src/unreal/inventory.cpp src/unreal/inventory_listed.cpp src/unreal/containers.cpp)
 target_include_directories(xm_unreal PUBLIC src)
-target_link_libraries(xm_unreal PUBLIC xm_core Synchronization PRIVATE Zydis xm_cry) # Synchronization: WaitOnAddress; xm_cry: its zlib reader
+target_link_libraries(xm_unreal PUBLIC xm_core xm_memory Synchronization PRIVATE Zydis xm_cry) # xm_memory: the base and patch lines, read the same; Synchronization: WaitOnAddress; xm_cry: its zlib reader
 target_compile_definitions(xm_unreal PRIVATE NOMINMAX)
 
 # CryEngine games: Lua chunks run in the game's own script system, on its main thread. Shared by the player module and
@@ -109,7 +109,7 @@ FetchContent_MakeAvailable(stb bcdec)
 add_library(xm_cry STATIC src/cry/script.cpp src/cry/manifest.cpp src/cry/pak.cpp)
 target_include_directories(xm_cry PUBLIC src)
 target_include_directories(xm_cry SYSTEM PRIVATE ${stb_SOURCE_DIR} ${bcdec_SOURCE_DIR})
-target_link_libraries(xm_cry PUBLIC xm_core PRIVATE Zydis psapi)
+target_link_libraries(xm_cry PUBLIC xm_core xm_memory PRIVATE Zydis psapi) # xm_memory: the base and patch lines, read the same
 target_compile_definitions(xm_cry PRIVATE NOMINMAX)
 
 # Sealed packs (a game's manifest and theme, encrypted and signed): sealed by the creators' tools, opened by player
@@ -150,7 +150,7 @@ target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_cry xm_pack win
 add_library(xm_red3 STATIC src/red3/bindings.cpp src/red3/console.cpp src/red3/image.cpp src/red3/objects.cpp src/red3/manifest.cpp src/red3/files.cpp)
 target_include_directories(xm_red3 SYSTEM PRIVATE ${stb_SOURCE_DIR})
 target_include_directories(xm_red3 PUBLIC src)
-target_link_libraries(xm_red3 PUBLIC xm_core PRIVATE xm_cry) # xm_cry: its decoder of pixels, for the texture cache
+target_link_libraries(xm_red3 PUBLIC xm_core xm_memory PRIVATE xm_cry) # xm_memory: the base and patch lines, read the same; xm_cry: its decoder of pixels, for the texture cache
 target_compile_definitions(xm_red3 PRIVATE NOMINMAX)
 
 # Player module for REDengine 3 games: the Player and World pages, from a manifest of console commands (src/red3).
@@ -160,7 +160,7 @@ target_link_libraries(red3_values PRIVATE xm_core xm_red3 xm_pack)
 # REDengine 4 kit: the game's own functions, through the engine's registry, run on its thread (src/red4).
 add_library(xm_red4 STATIC src/red4/engine.cpp src/red4/game_thread.cpp src/red4/native.cpp src/red4/manifest.cpp src/red4/bindings.cpp src/red4/resources.cpp src/red4/city_map.cpp)
 target_include_directories(xm_red4 PUBLIC src)
-target_link_libraries(xm_red4 PUBLIC xm_core PRIVATE xm_red3 xm_cry) # xm_red3: the engine's key names; xm_cry: its decoder of pixels
+target_link_libraries(xm_red4 PUBLIC xm_core xm_memory PRIVATE xm_red3 xm_cry) # xm_memory: the base and patch lines, read the same; xm_red3: the engine's key names; xm_cry: its decoder of pixels
 target_compile_definitions(xm_red4 PRIVATE NOMINMAX)
 
 # Player module for REDengine 4 games: the Player and World pages, from a manifest of the game's function calls.

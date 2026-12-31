@@ -3,16 +3,22 @@
 
 #pragma once
 
-// Values and pieces read out of a game's files, never past their end.
+// Values and pieces read out of a game's files, never past their end; bytes as text and back.
+
+#include "read_number.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace xm::bytes {
 
@@ -36,6 +42,25 @@ inline std::string ofFile(const std::filesystem::path& file, std::uint64_t offse
     if (!in.seekg(static_cast<std::streamoff>(offset)) || !in.read(read.data(), static_cast<std::streamsize>(size)))
         return {};
     return read;
+}
+
+// Bytes as text, two capital hexadecimal digits each ("0AFF").
+inline std::string toHex(const void* data, std::size_t size)
+{
+    std::string text;
+    for (std::size_t i = 0; i < size; ++i)
+        text += std::format("{:02X}", static_cast<const std::uint8_t*>(data)[i]);
+    return text;
+}
+
+// Those bytes back, capitals or not; none for half a byte or anything else.
+inline std::optional<std::vector<std::uint8_t>> ofHex(std::string_view text)
+{
+    std::vector<std::uint8_t> bytes(text.size() / 2);
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+        if (!readNumber(text.substr(2 * i, 2), bytes[i], 16))
+            return std::nullopt;
+    return text.size() % 2 ? std::nullopt : std::optional(std::move(bytes));
 }
 
 } // namespace xm::bytes

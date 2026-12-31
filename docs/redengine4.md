@@ -77,6 +77,7 @@ describe "Full health" Back to full health at once.
 | `position <calls>`, `teleport <calls>` | Together, the World page's saved positions: `position`'s last call gives where the character stands (a Vector4's x, y, z), `teleport` moves it to `{x} {y} {z}`. |
 | `gold <call>` | The Player page's Gold to add: the call run with `{count}`, the amount typed. |
 | `amount [world] <label> default=<amount> <calls>` | An amount typed on the Player page, or the World page, run with `{count}` at each Enter. |
+| `base <name> +code <signature>`, `patch pausewand <label> <base>[+<hex>] <hex byte>...` | A place in the game's own code, found by its bytes, and a switch of the Pausewand page writing others there while on: [the game's first screens](manifest.md#the-games-first-screens). |
 | `describe <row text> <line>` | An explanation under that row. |
 | `section <title> <row text>...` | Those rows under a heading the player opens and closes, on the page they are on (several lines with the same title add to it; on a page in sections, the rows none names show under "Other"). The title is translated like a row's text. See [sections](manifest.md#sections). |
 | `mark <label> icon=<icon> [+treasure] pins` | One switch of the Overlay page: the points of the `map pin` lines with `+done` not done yet, within the page's range, each by its kind's name. Needs `map pins`. |

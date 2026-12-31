@@ -95,6 +95,10 @@
 //     world <path>                      the world object, a resource: its file's name tells the map of a position
 //     teleport <command>                moves the character to {x} {y} {z} ("tptopos({x},{y},{z})"); the three lines
 //                                       together give the World page's saved positions
+//     base <name> +code <signature>     a place in the game's own code, found by its bytes (memory/manifest)
+//     patch pausewand <label> <base>[+<hex>] <hex byte>...
+//                                       a switch of the menu's own page: those bytes written there while on, the game's
+//                                       own given back when off (what it does before any save: its first screens)
 //     describe <row text> <line>        an explanation under that row
 //     section <title> <row text>...  those rows under a heading the player opens and closes, on the page they
 //                                    are on (a title again adds rows; rows no section names: under "Other")
@@ -127,6 +131,7 @@
 // A label with spaces is quoted. Lines starting with # are comments; one starting with a space continues the line before.
 
 #include "core/manifest_syntax.hpp"
+#include "memory/manifest.hpp"
 
 #include <map>
 #include <optional>
@@ -329,6 +334,7 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<MultiplierLine> multipliers;
     std::vector<FactorLine> factorLines;
     std::vector<MarkLine> marks;
+    memory::StartPatches startPatches; // base and patch lines: the menu's own page's switches
 
     bool catalog() const { return !itemBundles.empty() && !itemFiles.empty() && !texts.empty() && !give.empty(); }
 };

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <format>
 #include <functional>
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -166,6 +167,8 @@ std::string buildTrampoline(const std::uint8_t* code, std::size_t size, std::uin
 // those bytes. Busy: one kept running them, a later try may pass; Refused: Windows keeps them read-only, none will.
 Patched writePatch(std::uintptr_t target, const std::uint8_t* patch, std::size_t length)
 {
+    static std::mutex writing; // one thread at a time: two would suspend each other, and the game with them, for good
+    const std::lock_guard lock(writing);
     HANDLE threads[1024];
     int count = 0;
     for (int attempt = 0; attempt < 50; ++attempt) {

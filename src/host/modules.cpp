@@ -10,7 +10,6 @@
 
 #include "core/executable.hpp"
 #include "core/i18n.hpp"
-#include "core/pattern.hpp"
 #include "core/utf8_text.hpp"
 #include "view/menu_view.hpp"
 
@@ -298,17 +297,9 @@ bool writeMemory(uintptr_t address, const void* data, size_t size)
     return ok;
 }
 
-// shortcut: a signature straddling two regions is not found, fine while sections stay in one block.
 uintptr_t findSignature(const char* text)
 {
-    const std::vector<int> pattern = parsePattern(text ? text : "");
-    const std::uint8_t* found = nullptr;
-    if (!pattern.empty())
-        executable::eachCodeRegion(executable::base(), [&](std::span<const std::uint8_t> region) {
-            found = findPattern(region, pattern);
-            return found != nullptr;
-        });
-    return reinterpret_cast<uintptr_t>(found);
+    return executable::find(executable::base(), text ? text : "");
 }
 
 void playLetters(const char* letters)

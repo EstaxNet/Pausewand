@@ -16,12 +16,14 @@ date; until then, everything is under "Unreleased".
 - REDengine 4 kit: auto loot takes item by item (`hold` with `loot=`, the `remove` line's options).
 - Chrome kit: a game's own auto loot follows the tab's choices (`hold` with `loot=` or `type=`).
 - Unreal kit: auto loot takes item by item (`each` with `loot=`), things lying around as well as what chests, bodies and bags hold, their list kept in a field or answered by a function (`open=`, `with=`, `{item>...}`).
+- Unreal, REDengine 3, REDengine 4 and CryEngine kits: a switch of the Pausewand tab can skip a game's first screens (`base` and `patch pausewand`, as in the memory and Chrome kits). It works from the next start on.
 - CryEngine kit: auto loot takes item by item (`hold` with `loot=`).
 - Memory kit: auto loot takes what lies around and what can be gathered (`hold` with `near=` and `loot=`).
 
 ### Changed
 
 - The same option has the same name in every game; its value, shortcut and pin follow.
+- Manifests: a weight limit of the Auto loot tab may be asked of the game (`load=` and `limit=` with a function's name).
 - Saved positions: a hundred are kept, instead of twenty, before the oldest goes.
 
 ### Fixed

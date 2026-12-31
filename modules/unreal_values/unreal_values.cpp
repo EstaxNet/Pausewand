@@ -35,6 +35,7 @@
 #include "pack_keys.inc" // written by the creators' pwpack tool, kept outside every repository
 #endif
 #include "../common/sections.hpp"
+#include "../common/start_patches.hpp"
 #include "../common/title_state.hpp"
 #include "../common/manifest_search.hpp"
 #include "../common/manifest_start.hpp"
@@ -1085,6 +1086,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                             return reinterpret_cast<void*>(icon);
                         });
     }
+    xm::modules::addStartPatches(host, manifest->startPatches);
     g_holder->start();
     watchConditions();
     watchWorld(manifest->titleWorld);

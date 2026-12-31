@@ -6,12 +6,15 @@
 // A module of this process (the game's executable, a DLL) as Windows loaded it: its headers, sections and extent, read in
 // place. Header only; for sources that include windows.h without its min and max macros.
 
+#include "pattern.hpp"
+
 #include <windows.h>
 #include <psapi.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -73,6 +76,20 @@ void eachCodeRegion(std::uintptr_t base, Visit visit)
                 return;
         }
     }
+}
+
+// The first match of a signature ("48 8B ?? 05") in the module's code; 0 without one.
+// shortcut: one straddling two regions is not found, fine while sections stay in one block.
+inline std::uintptr_t find(std::uintptr_t base, std::string_view signature)
+{
+    const std::vector<int> pattern = parsePattern(signature);
+    const std::uint8_t* found = nullptr;
+    if (base && !pattern.empty())
+        eachCodeRegion(base, [&](std::span<const std::uint8_t> code) {
+            found = findPattern(code, pattern);
+            return found != nullptr;
+        });
+    return reinterpret_cast<std::uintptr_t>(found);
 }
 
 } // namespace xm::executable

@@ -767,6 +767,24 @@ inline constexpr std::string_view kPatchUsage = "patch <label> <base>[+<hex>] <h
 std::optional<CodePatch> patchOf(const std::string& rest, std::string& why);
 // What is wrong with those patches' bases: one that is no code. "" when nothing is.
 std::string patchedNoCode(const std::vector<CodePatch>& patches, const std::vector<Base>& bases);
+
+// The base and patch lines of a kit that reads nothing else in the game's code: `patch pausewand` alone, what the game does
+// before any save (its first screens; modules/common/start_patches.hpp).
+struct StartPatches {
+    std::vector<Base> bases;
+    std::vector<CodePatch> patches;
+
+    const Base* baseOf(const CodePatch& patch) const; // null without it
+};
+inline bool startPatchKey(std::string_view key) { return key == "base" || key == "patch"; }
+// Such a line added to `lines`: "" once done, else its usage, `why` telling what is wrong in it.
+std::string addStartPatch(std::string_view key, const std::string& rest, StartPatches& lines, std::string& why);
+// What is wrong between those lines: a patch whose base is missing, or no code. "" when nothing is.
+std::string startPatchesError(const StartPatches& lines);
+// Whether one of those patches writes past its signature's bytes: found, that signature does not tell that the code there is
+// still the one the patch was made on.
+bool pastSignature(const StartPatches& lines);
+
 std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::string& why);
 std::optional<Show> showOf(const std::string& rest, std::string& usage, std::string& why);
 // A value read as its bits, as a show row says it.

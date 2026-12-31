@@ -7,6 +7,7 @@
 #include "core/anticheat.hpp"
 #include "core/i18n.hpp"
 #include "core/mod_loader.hpp"
+#include "host/early_patches.hpp"
 #include "host/files.hpp"
 #include "host/log.hpp"
 #include "host/modules.hpp"
@@ -20,7 +21,9 @@
 #include <filesystem>
 #include <format>
 #include <optional>
+#include <stop_token>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -266,28 +269,35 @@ DWORD WINAPI start(LPVOID module)
     if (debugSetting(dir, L"clear"))
         xm::enableClearTest();
     readMenuKey(dir);
-    if (onlineModLoader() || antiCheatLoaded() || !xm::installD3D12Overlay())
+    if (onlineModLoader() || antiCheatLoaded())
+        return 0;
+    wchar_t local[MAX_PATH] = {};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    const std::filesystem::path appData = std::filesystem::path(local) / L"Pausewand", game = std::filesystem::path(exe).stem();
+    // Beside the overlay's start: the game may ask for its first films at any moment.
+    std::jthread early([&](std::stop_token stop) { xm::writeEarlyPatches(appData / game, xm::utf8(game), stop); });
+    if (!xm::installD3D12Overlay())
         return 0;
     // The ASI is also loaded by processes that render nothing (crashpad_handler.exe, launch
     // relays): modules never start there.
     xm::waitForSwapchain();
+    early.request_stop();
+    early.join(); // the module takes over
     // Looked at again once the game draws: an anti-cheat may load after Pausewand. The overlay hooked meanwhile shows
     // nothing without a menu; it has no way to be taken out, and stays until the game closes.
     if (antiCheatLoaded()) {
+        xm::giveBackEarlyPatches();
         xm::log("no menu and no module start; the drawing hook made before it loaded stays until the game closes");
         return 0;
     }
 
     // What is shipped, in one compressed file next to the ASI (modules, packs, fonts, images), and what the player makes
     // (settings, saved positions), in a store of their own that no update replaces.
-    wchar_t local[MAX_PATH] = {};
-    GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
-    const std::filesystem::path appData = std::filesystem::path(local) / L"Pausewand";
-    xm::openFiles(dir, appData / std::filesystem::path(exe).stem());
+    xm::openFiles(dir, appData / game);
     xm::keepCacheFor(exe);
     xm::startSavingFiles();
     // What the player set last time, per game. The language first, before the modules make their pages.
-    const std::string settings = "settings/" + xm::utf8(std::filesystem::path(exe).stem()) + ".txt";
+    const std::string settings = "settings/" + xm::utf8(game) + ".txt";
     std::string saved = xm::files().read(settings).value_or("");
     g_languageChoice = savedLanguageChoice(saved);
     applyLanguageChoice(g_languageChoice);
@@ -297,7 +307,7 @@ DWORD WINAPI start(LPVOID module)
     // The pages in the same order in every game.
     menu->root().order({"Player", "World", "Overlay", "Map", "Inventory", "Add items", "Summon", "Auto loot", "Pausewand"});
     // DLLs load from files only: the modules are copied out of the store into a cache of their own.
-    const std::filesystem::path cache = appData / L"cache" / std::filesystem::path(exe).stem();
+    const std::filesystem::path cache = appData / L"cache" / game;
     addOwnSettings(*menu);
     const int started = xm::loadModules(*menu, cache);
     if (started == 0)

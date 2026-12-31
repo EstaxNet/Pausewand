@@ -3,6 +3,7 @@
 
 #include "red4/engine.hpp"
 
+#include "core/bytes.hpp"
 #include "core/executable.hpp"
 #include "core/path_text.hpp"
 #include "core/read_number.hpp"
@@ -816,23 +817,40 @@ std::uint64_t enumName(std::uintptr_t type, std::int64_t value)
     return 0;
 }
 
-// A carried item's stat (gameItemData.GetStatValueByType, `value` its gamedataStatType), -1 when it has none.
-float statOf(std::uintptr_t rtti, std::uintptr_t data, std::optional<std::int64_t> value)
+// What a function of an item's (gameItemData) answers for a stat, its gamedataStatType; none when it could not be asked.
+std::optional<Bytes> askStat(std::uintptr_t rtti, std::uintptr_t data, const char* function, std::int64_t stat)
 {
-    const std::uintptr_t has = methodOf(data, "HasStatData"), get = methodOf(data, "GetStatValueByType");
-    if (!has || !get || !value || half(has + kFuncParamCount) != 1 || half(get + kFuncParamCount) != 1)
-        return -1;
+    const std::uintptr_t found = methodOf(data, function);
     std::vector<Value> values(1);
-    std::memcpy(values[0].data(), &*value, sizeof(*value));
+    std::memcpy(values[0].data(), &stat, sizeof(stat));
     Bytes result{};
     std::string error;
-    if (!invoke(rtti, has, data, values, result, error) || !error.empty() || !result[0])
-        return -1;
-    if (!invoke(rtti, get, data, values, result, error) || !error.empty())
-        return -1;
+    if (!found || half(found + kFuncParamCount) != 1 || !invoke(rtti, found, data, values, result, error) || !error.empty())
+        return std::nullopt;
+    return result;
+}
+
+float numberIn(const Bytes& result)
+{
     float number = 0;
     std::memcpy(&number, result.data(), sizeof(number));
     return number;
+}
+
+// An item's stat, -1 when it has none.
+float statOf(std::uintptr_t rtti, std::uintptr_t data, std::optional<std::int64_t> stat)
+{
+    const auto has = stat ? askStat(rtti, data, "HasStatData", *stat) : std::nullopt;
+    const auto value = has && (*has)[0] ? askStat(rtti, data, "GetStatValueByType", *stat) : std::nullopt;
+    return value ? numberIn(*value) : -1;
+}
+
+// The weight of a thing lying around: it has no stats until it is picked up, but its bare one is already the weight it will
+// have (a dropped rifle, 2026-12-30). -1 when that is 0, which may be one not known.
+float weightLying(std::uintptr_t rtti, std::uintptr_t data, std::optional<std::int64_t> weight)
+{
+    const auto bare = weight ? askStat(rtti, data, "GetBareStatValueByType", *weight) : std::nullopt;
+    return bare && numberIn(*bare) > 0 ? numberIn(*bare) : -1;
 }
 
 // A result that is a handle: its object.
@@ -1286,10 +1304,7 @@ bool askGame(const std::function<void(std::uintptr_t rtti)>& question, int timeo
 
 std::string Carried::item() const
 {
-    std::string text = "0x";
-    for (const std::uint8_t byte : id)
-        text += std::format("{:02X}", byte);
-    return text;
+    return "0x" + bytes::toHex(id.data(), id.size());
 }
 
 std::uint64_t Carried::record() const
@@ -1314,6 +1329,8 @@ std::optional<Carried> carriedOf(std::uintptr_t rtti, std::uintptr_t data, const
     std::memcpy(&item.quantity, quantity.data(), sizeof(item.quantity));
     for (std::size_t i = 0; i < std::size(kCarriedStats); ++i)
         item.*kCarriedStats[i].second = statOf(rtti, data, stats[i]);
+    if (item.weight < 0)
+        item.weight = weightLying(rtti, data, stats[0]); // Weight comes first
     return item;
 }
 

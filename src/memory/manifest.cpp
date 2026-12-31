@@ -1299,6 +1299,44 @@ std::optional<CodePatch> patchOf(const std::string& rest, std::string& why)
     return patch;
 }
 
+const Base* StartPatches::baseOf(const CodePatch& patch) const
+{
+    const auto found = std::ranges::find(bases, patch.place.base, &Base::name);
+    return found == bases.end() ? nullptr : &*found;
+}
+
+std::string addStartPatch(std::string_view key, const std::string& rest, StartPatches& lines, std::string& why)
+{
+    if (key == "base") {
+        auto base = baseOf(rest, lines.bases, why);
+        if (!base)
+            return std::string(kBaseUsage);
+        lines.bases.push_back(std::move(*base));
+        return {};
+    }
+    auto patch = patchOf(rest, why);
+    if (!patch || !patch->pausewand || patch->menuOpen || patch->fullWidth)
+        return "patch pausewand <label> <base>[+<hex>] <hex byte>...";
+    lines.patches.push_back(std::move(*patch));
+    return {};
+}
+
+std::string startPatchesError(const StartPatches& lines)
+{
+    for (const CodePatch& patch : lines.patches)
+        if (!lines.baseOf(patch))
+            return std::format("patch {}: no base line named {}", patch.label, patch.place.base);
+    return patchedNoCode(lines.patches, lines.bases);
+}
+
+bool pastSignature(const StartPatches& lines)
+{
+    return std::ranges::any_of(lines.patches, [&](const CodePatch& patch) {
+        const Base* const base = lines.baseOf(patch);
+        return base && patch.place.offset + patch.bytes.size() > parsePattern(base->signature).size();
+    });
+}
+
 // The option `name=`'s text, taken out of the words; none when it is missing.
 std::optional<std::string> takeOption(std::vector<std::string>& words, std::string_view name)
 {

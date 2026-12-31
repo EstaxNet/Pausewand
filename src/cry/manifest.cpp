@@ -182,6 +182,8 @@ std::string crossLineError(const Manifest& manifest)
         return "holddrawing playing: the only value, and it needs the playing line";
     if (manifest.exe.empty())
         return "no exe line";
+    if (std::string wrong = memory::startPatchesError(manifest.startPatches); !wrong.empty())
+        return wrong;
     if (!manifest.marks.empty() && manifest.camera.empty())
         return "mark lines need a camera line";
     for (const Mark& mark : manifest.marks)
@@ -508,6 +510,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!(words >> icons.pak >> icons.prefix >> icons.suffix))
                 return bad("pictures <pak> <prefix> <suffix>");
             manifest.icons = icons;
+        } else if (memory::startPatchKey(key)) {
+            if (std::string usage = memory::addStartPatch(key, rest, manifest.startPatches, why); !usage.empty())
+                return said(std::move(usage));
         } else if (!manifest.engine.empty() && manifest.engine != "cryengine") {
             break; // another engine's manifest: said below, rather than its first line this parser does not know
         } else {

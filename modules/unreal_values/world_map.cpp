@@ -15,6 +15,7 @@
 #include "objects.hpp"
 #include "overlay.hpp"
 #include "positions.hpp"
+#include "core/bytes.hpp"
 #include "core/i18n.hpp"
 #include "unreal/manifest.hpp"
 #include "unreal/calls.hpp"
@@ -429,8 +430,7 @@ std::string hexOf(std::initializer_list<double> values, bool doubles)
         std::uint8_t bytes[8] = {};
         const float narrow = static_cast<float>(value);
         doubles ? std::memcpy(bytes, &value, 8) : std::memcpy(bytes, &narrow, 4);
-        for (int i = 0; i < (doubles ? 8 : 4); ++i)
-            hex += std::format("{:02X}", bytes[i]);
+        hex += xm::bytes::toHex(bytes, doubles ? 8 : 4);
     }
     return hex;
 }
@@ -1283,10 +1283,7 @@ void askRegions(const xm::unreal::Reader& ue, Layer& layer)
 // "hex:" and the bytes of a 64-bit value, as a call's parameter (an object's address, a pin's id).
 std::string hexOf(std::uint64_t value)
 {
-    std::string hex = "hex:";
-    for (int i = 0; i < 8; ++i)
-        hex += std::format("{:02X}", static_cast<unsigned>((value >> (8 * i)) & 0xFF));
-    return hex;
+    return "hex:" + xm::bytes::toHex(&value, sizeof value);
 }
 
 // The names the kinds' functions give to a database's pins. False when the game did not answer (a load under way): to be asked again. The holder's

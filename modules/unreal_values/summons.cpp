@@ -8,6 +8,7 @@
 
 #include "summons.hpp"
 
+#include "core/bytes.hpp"
 #include "core/i18n.hpp"
 #include "core/lower_case.hpp"
 #include "../common/module.hpp"
@@ -34,6 +35,7 @@
 namespace summons {
 namespace {
 
+using xm::bytes::toHex;
 using xm::modules::g_host;
 using xm::modules::say;
 xm::unreal::Holder* g_holder = nullptr;
@@ -312,14 +314,6 @@ void claim(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     g_tracked = tracked;
 }
 
-std::string hex(const void* data, std::size_t size)
-{
-    std::string text;
-    for (std::size_t i = 0; i < size; ++i)
-        text += std::format("{:02X}", static_cast<const std::uint8_t*>(data)[i]);
-    return text;
-}
-
 // The place of the `k`th of `count` creatures: rows of kPerRow side by side, one behind the other, in front of `here`
 // facing `yaw` (degrees).
 std::array<double, 3> spotOf(const std::array<double, 3>& here, double yaw, int k, int count)
@@ -398,12 +392,12 @@ std::string argumentFor(const xm::unreal::Reader& ue, std::uintptr_t pawn, const
         const double half = (yaw + 180) * kRadiansPerDegree / 2;
         const std::array<double, 12> parts{0, 0, std::sin(half), std::cos(half), place[0], place[1], place[2], 0, 1, 1, 1, 0};
         if (size == 96)
-            return "hex:" + hex(parts.data(), 96);
+            return "hex:" + toHex(parts.data(), 96);
         std::array<float, 12> floats{};
         std::ranges::transform(parts, floats.begin(), [](double v) { return static_cast<float>(v); });
         if (size != 48)
             failed = word + ": the parameter is no transform";
-        return "hex:" + hex(floats.data(), 48);
+        return "hex:" + toHex(floats.data(), 48);
     }
     if (word == "{definition}") {
         // The call copies the parameter's size from it: a smaller one (a class pointer) would get the empty weak pointer.
@@ -423,7 +417,7 @@ std::string argumentFor(const xm::unreal::Reader& ue, std::uintptr_t pawn, const
     }
     if (word == "{place}") {
         const std::array<float, 3> floats{static_cast<float>(place[0]), static_cast<float>(place[1]), static_cast<float>(place[2])};
-        return "hex:" + (size >= 24 ? hex(place.data(), 24) : hex(floats.data(), 12));
+        return "hex:" + (size >= 24 ? toHex(place.data(), 24) : toHex(floats.data(), 12));
     }
     if (word == "{rotation}") {
         // An FRotator facing the player (pitch, yaw, roll): a creature made looking away does not see them. Floats on
@@ -432,7 +426,7 @@ std::string argumentFor(const xm::unreal::Reader& ue, std::uintptr_t pawn, const
         const std::array<float, 3> floats{0, static_cast<float>(towardPlayer), 0};
         if (size != 12 && size != 24)
             failed = word + ": the parameter is no rotator";
-        return "hex:" + (size == 24 ? hex(facing.data(), 24) : hex(floats.data(), 12));
+        return "hex:" + (size == 24 ? toHex(facing.data(), 24) : toHex(floats.data(), 12));
     }
     if (word == "{x}" || word == "{y}" || word == "{z}") // the place, a number at a time
         return std::format("{}", place[static_cast<std::size_t>(word[1] - 'x')]);

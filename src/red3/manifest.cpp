@@ -277,6 +277,8 @@ std::string crossLineError(const Manifest& manifest)
 {
     if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "redengine3")
         return "a REDengine 3 manifest needs game, exe and engine redengine3";
+    if (std::string wrong = memory::startPatchesError(manifest.startPatches); !wrong.empty())
+        return wrong;
     const int placeLines = !manifest.position.empty() + !manifest.world.empty() + !manifest.teleport.empty();
     if (placeLines != 0 && (placeLines != 3 || manifest.root.empty()))
         return "saved positions need position, world and teleport together, and the root line";
@@ -699,6 +701,9 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.inventory = bag->words[0];
             if (!bag->options.empty() && !(manifest.loot = lootCalls(*bag)))
                 return bad(usage);
+        } else if (memory::startPatchKey(key)) {
+            if (std::string usage = memory::addStartPatch(key, rest, manifest.startPatches, why); !usage.empty())
+                return said(std::move(usage));
         } else {
             return bad("unknown line " + key);
         }

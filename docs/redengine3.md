@@ -95,6 +95,7 @@ would look like one). Lines starting with `#` are comments; a line starting with
 | `amount <label> default=<amount> <command>` | An amount typed on the Player page, run with `{count}` at each Enter. |
 | `gold <command>` | The Player page's *Gold to add*: adds `{count}` money. |
 | `speed <command> [/ <Method>(<name>)]` | The World page's *Game speed*, x0.25 to x4: `{speed}`, given again after each load. After ` / `, how the game's own speed is given back: the game object's native method taking off the time scale of that name, which the command had set (one left at 1 can hide the game's own slow motion); the command with 1 if it is not found. With it comes *Pause while the menu is open*, a switch (off at first) stopping the game for as long as the menu is open. |
+| `base <name> +code <signature>`, `patch pausewand <label> <base>[+<hex>] <hex byte>...` | A place in the game's own code, found by its bytes, and a switch of the Pausewand page writing others there while on: [the game's first screens](manifest.md#the-games-first-screens). |
 | `describe <row> <text>` | The explanation under that row. |
 | `section <title> <row text>...` | Those rows under a heading the player opens and closes, on the page they are on (several lines with the same title add to it; on a page in sections, the rows none names show under "Other"). The title is translated like a row's text. See [sections](manifest.md#sections). |
 

@@ -74,6 +74,7 @@
 // of the catalog row, its quantity set to {count}), {entry} (the carried row), {field:Name} (an object field of the owner).
 
 #include "core/manifest_syntax.hpp"
+#include "memory/manifest.hpp"
 
 #include <algorithm>
 #include <array>
@@ -493,13 +494,20 @@ struct EachLoot {
     // function of the inventory's answers, "Inventory/Items()".
     std::string rows;
     static constexpr std::string_view kAnswered = "()";
-    bool answered() const { return rows.ends_with(kAnswered); }
-    std::string_view holder() const { return std::string_view(rows).substr(0, rows.rfind('/')); } // the inventory's field
-    std::string_view list() const // that inventory's field or function
+    // Such a path read: the object's field, then what is asked of the object there. Views into the path.
+    struct Held {
+        std::string_view holder, name;
+        bool answered = false; // `name` is a function
+        bool whole() const { return !holder.empty() && !name.empty(); }
+    };
+    static Held held(std::string_view path)
     {
-        const std::string_view name = std::string_view(rows).substr(rows.rfind('/') + 1);
-        return name.substr(0, name.size() - (answered() ? kAnswered.size() : 0));
+        const bool answered = path.ends_with(kAnswered);
+        path.remove_suffix(answered ? kAnswered.size() : 0);
+        const std::size_t slash = path.rfind('/');
+        return slash == std::string_view::npos ? Held{{}, path, answered} : Held{path.substr(0, slash), path.substr(slash + 1), answered};
     }
+    bool answered() const { return held(rows).answered; }
     std::vector<std::string> open;   // rows: a function of that inventory's called first, its arguments after (what it holds drawn then)
     struct ByteIs {                  // a byte field of an item's definition, and the value asked
         std::string field;
@@ -924,6 +932,7 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<ManifestEffect> effects;
     std::optional<ManifestEnemies> enemies;
     std::optional<ManifestHostiles> hostiles;
+    memory::StartPatches startPatches; // base and patch lines: the menu's own page's switches
     std::optional<ManifestArtwork> artwork;
     std::vector<ManifestWorldMap> worldMaps; // the Map tab's layers, in the order of their lines
     std::optional<ManifestMarker> marker;

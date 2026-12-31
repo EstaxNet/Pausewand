@@ -18,6 +18,7 @@
 #include "../common/auto_loot.hpp"
 #include "../common/clock.hpp"
 #include "../common/sections.hpp"
+#include "../common/start_patches.hpp"
 #include "../common/title_state.hpp"
 #include "../common/fov.hpp"
 #include "../common/factor_choice.hpp"
@@ -1924,6 +1925,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     const std::filesystem::path exe = xm::modules::executablePath();
     xm::modules::sayIfUpdated(host, exe, g_manifest->build);
     addPages(host);
+    xm::modules::addStartPatches(host, g_manifest->startPatches); // before the worker: it first reads the address file
     startOverlay(host);
     if (!g_manifest->position.empty()) // a tab of its own, below the Overlay's
         worldmap::add(host, host->root,

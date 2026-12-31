@@ -43,6 +43,10 @@
 //                                       it, and answers the level after, "<level>" or "<level>\t<title>" (the row's
 //                                       text, in the player's language), nil for one the character lacks (no row)
 //     gold <Lua>                        adds {count} money: the Player page's money buttons
+//     base <name> +code <signature>     a place in the game's own code, found by its bytes (memory/manifest)
+//     patch pausewand <label> <base>[+<hex>] <hex byte>...
+//                                       a switch of the menu's own page: those bytes written there while on, the game's
+//                                       own given back when off (what it does before any save: its first screens)
 //     describe <row text> <line>        an explanation under that row
 //     section <title> <row text>...  those rows under a heading the player opens and closes, on the page they
 //                                    are on (a title again adds rows; rows no section names: under "Other")
@@ -126,6 +130,7 @@
 // than a line stays readable. A label with spaces is quoted.
 
 #include "core/manifest_syntax.hpp"
+#include "memory/manifest.hpp"
 
 #include <array>
 #include <map>
@@ -316,6 +321,7 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<WorldMap> worldMaps; // worldmap lines: the Map tab's layers
     std::optional<MapPins> mapPins;  // the map pins line and its map pin lines
     std::vector<MapThings> mapThings; // map things lines
+    memory::StartPatches startPatches; // base and patch lines: the menu's own page's switches
 
     bool inventory() const { return !carried.empty(); }
 };

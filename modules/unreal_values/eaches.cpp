@@ -17,6 +17,7 @@
 #include "../common/factor_choice.hpp"
 #include "../common/module.hpp"
 #include "../common/page_rows.hpp"
+#include "core/bytes.hpp"
 #include "core/read_number.hpp"
 
 #include "unreal/calls.hpp"
@@ -497,7 +498,7 @@ struct RowList {
             return;
         }
         at.reset();
-        const std::uintptr_t function = functionOf(ue, bag, std::string(loot.list()));
+        const std::uintptr_t function = functionOf(ue, bag, std::string(xm::EachLoot::held(loot.rows).name));
         if (!function || !objects::callFilled(ue, *g_host, bag, function, {}, params).empty())
             return;
         if (const auto list = returnField(ue, function))
@@ -547,10 +548,9 @@ std::optional<std::string> rowWord(const xm::unreal::Reader& ue, const std::stri
     if (!function || !objects::callFilled(ue, *g_host, of.bag, function, {std::format("{:X}", of.item)}, params).empty())
         return std::nullopt;
     const auto answer = returnField(ue, function);
-    std::string bytes;
-    for (std::int32_t i = 0; answer && i < answer->size; ++i)
-        bytes += std::format("{:02X}", params[static_cast<std::size_t>(answer->offset + i)]);
-    return bytes.empty() ? std::nullopt : std::optional("hex:" + bytes);
+    if (!answer || answer->size <= 0)
+        return std::nullopt;
+    return "hex:" + xm::bytes::toHex(params.data() + answer->offset, static_cast<std::size_t>(answer->size));
 }
 
 // What auto loot takes of a bag's rows: the line's call, a function of an object of the character's ("Bag>Take") or of a
@@ -560,7 +560,7 @@ bool callRows(const xm::unreal::Reader& ue, const xm::ManifestEach& line, const 
     const xm::EachLoot& loot = *line.loot;
     const xm::loot::Rules rules = autoloot::rules();
     const std::size_t arrow = line.function.find('>');
-    const std::uintptr_t bag = objectThrough(ue, object, loot.holder());
+    const std::uintptr_t bag = objectThrough(ue, object, xm::EachLoot::held(loot.rows).holder);
     if (!bag || (!loot.open.empty() && !callOn(ue, bag, line.label, loot.open.front(), {loot.open.begin() + 1, loot.open.end()})))
         return false;
     RowList list;
@@ -623,11 +623,17 @@ bool fighting(const xm::unreal::Reader& ue, const xm::ManifestEach& line)
     return autoloot::says(ue, asked.object, asked.name);
 }
 
-// A weight of the character's, by the line's load= or limit=.
-std::optional<float> weightOf(const xm::unreal::Reader& ue, const std::optional<xm::EachLoot::Number>& number)
+// A weight of the character's, by the line's load= or limit=; "Pack/Weight()" is asked of the game, which keeps it nowhere.
+std::optional<float> weightOf(const xm::unreal::Reader& ue, const std::string& label, const std::optional<xm::EachLoot::Number>& number)
 {
     if (!number)
         return std::nullopt;
+    if (const auto held = xm::EachLoot::held(number->field); held.answered) {
+        const std::uintptr_t owner = objectThrough(ue, g_pawn, held.holder);
+        double weight = 0;
+        const bool told = owner && callOn(ue, owner, label, std::string(held.name), {}, &weight);
+        return told ? std::optional(static_cast<float>(weight)) : std::nullopt;
+    }
     if (!number->native())
         return objects::numberOf(ue, *g_host, g_pawn, number->field);
     const auto bits = objects::numberThrough(*g_host, number->exe ? loadedAt(0) : g_pawn, number->path);
@@ -651,8 +657,9 @@ bool lootAllowed(const xm::unreal::Reader& ue, const xm::ManifestEach& line, std
         return false;
     if ((!rules.whenFull && overloaded(ue, loot.full)) || (!rules.inCombat && fighting(ue, line)))
         return false;
-    const auto load = weightOf(ue, loot.load), limit = weightOf(ue, loot.limit);
-    autoloot::spare(!rules.whenFull && load && limit ? std::optional(*limit - *load) : std::nullopt);
+    const auto weight = [&](const auto& number) { return rules.whenFull ? std::nullopt : weightOf(ue, line.label, number); }; // asked of the game: only if it counts
+    const auto load = weight(loot.load), limit = weight(loot.limit);
+    autoloot::spare(load && limit ? std::optional(*limit - *load) : std::nullopt);
     return loot.bag() || autoloot::takes(ue, loot, object, rules);
 }
 

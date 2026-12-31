@@ -22,6 +22,7 @@
 #include "../common/auto_loot.hpp"
 #include "../common/factor_choice.hpp"
 #include "../common/sections.hpp"
+#include "../common/start_patches.hpp"
 #include "../common/title_state.hpp"
 #include "../common/free_camera.hpp"
 #include "../common/manifest_search.hpp"
@@ -1461,6 +1462,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (const std::string error = xm::red3::install(); !error.empty())
         say("console: " + error);
     addPages(host);
+    xm::modules::addStartPatches(host, g_manifest->startPatches);
     if (g_manifest->catalog() && !g_manifest->inventory.empty())
         addInventory(host);
     if (g_manifest->loot)

@@ -118,6 +118,11 @@
 //                                            a quest's items, the groups whose quality counts, what $item (its
 //                                            gameItemData) sells for, and true (not 0) in a fight, or while too much is
 //                                            carried (no space in these calls)
+//     base <name> +code <signature>          a place in the game's own code, found by its bytes (memory/manifest)
+//     patch pausewand <label> <base>[+<hex>] <hex byte>...
+//                                            a switch of the menu's own page: those bytes written there while on, the
+//                                            game's own given back when off (what it does before any save: its first
+//                                            screens)
 //     group <item type> <group>              the items of a gamedataItemType ("Wea_AssaultRifle") filed under
 //                                            <group> on the Add items page; an item of a type no line names is left out.
 //                                            A record's name ("Items.x", with a dot) instead of a type: auto loot files
@@ -150,6 +155,7 @@
 
 #include "core/loot_rules.hpp"
 #include "core/manifest_syntax.hpp"
+#include "memory/manifest.hpp"
 
 #include <array>
 #include <cstdint>
@@ -267,6 +273,7 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<Line> shows;             // call: the calls whose last result is shown
     std::vector<Line> summonRows;        // the Summon page's own tiles (summon lines)
     std::vector<MarkLine> marks;         // the Overlay page's switches
+    memory::StartPatches startPatches;   // base and patch lines: the menu's own page's switches
     std::map<std::string, std::string> groups; // an item type (gamedataItemType: Wea_AssaultRifle) -> its Add items group; a record ("Items.x") -> auto loot's
 };
 

@@ -1575,6 +1575,8 @@ std::string labelOfUnlikeFactors(const Lines& lines, LabelOf labelOf)
 // What lines say together that they cannot: "" when nothing.
 std::string crossLineError(const Manifest& manifest)
 {
+    if (std::string wrong = memory::startPatchesError(manifest.startPatches); !wrong.empty())
+        return wrong;
     // Weights lines of one owner and path work on the same chances: one choice of factors (tilt) and one switch (unlock) at most.
     for (std::size_t i = 0; i < manifest.weights.size(); ++i)
         for (std::size_t j = 0; j < i; ++j)
@@ -1851,7 +1853,7 @@ bool lootWord(std::string_view name, std::string_view value, EachLoot& loot)
     }
     if (name == "items" && !value.starts_with(ManifestEach::kThisPath)) {
         loot.rows = value; // an object's field, then its list's
-        return value.contains('/') && !loot.holder().empty() && !loot.list().empty();
+        return EachLoot::held(value).whole();
     }
     if (name == "items") {
         const std::size_t slash = value.rfind('/');
@@ -1871,8 +1873,10 @@ bool lootWord(std::string_view name, std::string_view value, EachLoot& loot)
     }
     if (name == "needs")
         return bitsInto(loot.needs);
-    if (name == "load" || name == "limit")
-        return ((name == "load" ? loot.load : loot.limit) = lootNumber(value)).has_value();
+    if (name == "load" || name == "limit") {
+        const EachLoot::Held held = EachLoot::held(value); // a function is an object of theirs', which the path names
+        return (!held.answered || held.whole()) && ((name == "load" ? loot.load : loot.limit) = lootNumber(value)).has_value();
+    }
     if (name == "count") {
         const auto path = offsetSteps(value);
         loot.count = path ? EachLoot::Number{.path = *path} : EachLoot::Number{.field = std::string(value)};
@@ -2498,6 +2502,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad("artwork <texture path> <hex offsets 0x...>");
             artwork.path = fields[0];
             manifest.artwork = std::move(artwork);
+        } else if (memory::startPatchKey(key)) {
+            std::string why;
+            if (const std::string usage = memory::addStartPatch(key, rest, manifest.startPatches, why); !usage.empty())
+                return bad(why.empty() ? usage : usage + ": " + why);
         } else if (key == "worldmap") {
             auto map = worldMapOf(rest);
             if (!map)
