@@ -38,12 +38,22 @@ struct Point {
     bool missing = false;    // an ingredient a recipe lacks
     bool pinned = false;     // the map's marker: its arrow always
     double countedWithin = std::numeric_limits<double>::infinity(); // metres: gone from further, the game only stopped saying it
+    std::uintptr_t placeAt = 0; // something that moves: where the game keeps its place, for the kit to read again at each frame; 0 none
 };
 
 // Whether a point's place is numbers: one the game had not set yet is not, and nothing can be sorted by its distance.
 inline bool placed(const Point& point)
 {
     return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z);
+}
+
+// Where something is at this frame, read again just now, instead of where the last look saw it (`seen`): what moves is not left behind
+// its marker until the next one. The place read is not its own any more (the thing freed since) when it is no number, or
+// further than anything goes between two looks: the last look's then.
+inline Place placeAtFrame(const Place& seen, const std::optional<Place>& now)
+{
+    constexpr double kFurthestMetres = 60;
+    return now && std::hypot((*now)[0] - seen[0], (*now)[1] - seen[1], (*now)[2] - seen[2]) <= kFurthestMetres ? *now : seen;
 }
 
 // How far `point` is from `place`.

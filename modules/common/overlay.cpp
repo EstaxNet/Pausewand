@@ -53,6 +53,7 @@ std::mutex g_lock; // guards what follows, to g_session
 std::vector<Point> g_points;            // as last read
 std::optional<View> g_view;             // as last read (Source::viewAtDraw: unused)
 std::optional<Place> g_here; // the character, as last read; none: the camera's place is taken
+std::uintptr_t g_hereAt = 0; // under g_lock: Look::hereAt
 std::optional<mappage::Goal> g_goal;    // the route's first stop, as last read
 Session g_session;
 std::atomic<long long> g_viewAt{0};     // when (ms): an old view (a loading screen) draws nothing
@@ -161,6 +162,7 @@ void take(const Asked& asked, Look look)
         g_session.next({read, look.read, *centre, asked.range, asked.minimum, nowMs(), look.done});
     g_points = std::move(look.points);
     g_here = look.here;
+    g_hereAt = look.hereAt;
     g_treasureMetres = treasure;
     g_enemyMetres = enemy;
     g_pointsAt = nowMs(); // last: a fresh time never shows the last world's
@@ -267,11 +269,18 @@ std::uint32_t colorOf(const Point& point)
     return point.stolen ? screen::kTheftColor : screen::lineColor(point.line);
 }
 
+// Where something the last look saw at `seen` is at this frame (placeAtFrame), by what the kit reads at Point::placeAt.
+Place placeNow(const Place& seen, std::uintptr_t placeAt)
+{
+    return placeAtFrame(seen, placeAt && g_source.placeNow ? g_source.placeNow(placeAt) : std::nullopt);
+}
+
 // A point as the screen marks it, named by its title, else its line.
 screen::Mark markOf(const Point& point)
 {
     screen::Mark mark;
-    mark.x = point.x, mark.y = point.y, mark.z = point.z;
+    const Place at = placeNow({point.x, point.y, point.z}, point.placeAt);
+    mark.x = at[0], mark.y = at[1], mark.z = at[2];
     mark.line = point.line;
     mark.color = colorOf(point);
     const bool ofLine = point.line < g_source.marks.size(); // else the map's marker, titled
@@ -319,7 +328,7 @@ screen::Frame frameOf(const View& view, float width, float height, bool withPoin
     const std::lock_guard lock(g_lock);
     if (pointsFresh()) {
         if (g_here)
-            std::ranges::copy(*g_here, frame.centre);
+            std::ranges::copy(placeNow(*g_here, g_hereAt), frame.centre); // as the marks
         if (withPoints)
             for (const Point& point : g_points)
                 frame.marks.push_back(markOf(point));

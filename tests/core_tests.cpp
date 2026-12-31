@@ -2147,6 +2147,16 @@ static void manifestParsing()
     const auto keyedCatalog = [&error](const std::string& line) { return parseManifest("inventory Console\n" + line + "\n", error).has_value(); };
     CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_goods_{}_title"));                                  // pictures by row of nothing
     CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_goods_title pictures=/Game/"));                     // no {} for the id
+    CHECK(!keyedCatalog("catalog - - title=ST_Game: pictures=/Game/") && error.starts_with("line 2: catalog")); // no key at all
+    // Several keys, tried in turn: {} in each.
+    std::string twoKeys = keyedLines;
+    twoKeys.replace(twoKeys.find("_title"), 6, "_title|txt_plans_{}_title").replace(twoKeys.find("_desc"), 5, "_desc|txt_plans_{}_desc");
+    const auto either = parseManifest(twoKeys, error);
+    CHECK(either && either->inventory->titleKey == "txt_goods_{}_title|txt_plans_{}_title" &&
+          either->inventory->describeSuffix == "txt_goods_{}_desc|txt_plans_{}_desc" && toText(*either).contains("|txt_plans_{}_title"));
+    CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_goods_{}_title|txt_plans pictures=/Game/") &&
+          !keyedCatalog("catalog - - title=ST_Game:txt_goods_{}_title| pictures=/Game/") &&
+          !keyedCatalog("catalog - - title=ST_Game:txt_{}_title describe=txt_{}_desc|plans pictures=/Game/"));
     CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_{}_title describe=_desc pictures=/Game/"));         // a suffix after a key
     CHECK(!keyedCatalog("catalog - - title=:txt_{}_title pictures=/Game/"));                               // no namespace
     CHECK(!keyedCatalog("catalog - - title=ST_Game:txt_{}_title pictures=/Game/ pictures=/Other/"));       // an option twice
@@ -2199,6 +2209,20 @@ static void manifestParsing()
     CHECK(asked->hostiles->equals == "2" && asked->hostiles->args.size() == 2 && asked->hostiles->args[1] == "{character}");
     const auto askedAgain = parseManifest(toText(*asked), error);
     CHECK(askedAgain && askedAgain->enemies->listOnly && askedAgain->hostiles->equals == "2" && toText(*askedAgain) == toText(*asked));
+    // The native form: a function of the executable, asked of each character, its number told apart by two limits.
+    const std::string standing = "hostiles +0x120>+0x40 exe:0x1234560 enemies=-500 friends=300\n";
+    const auto numbered = parseManifest("build 1-2\n" + standing, error);
+    CHECK(numbered && !numbered->hostiles && numbered->attitude && numbered->attitude->function == 0x1234560 && numbered->attitude->enemies == -500 &&
+          numbered->attitude->friends == 300 && numbered->attitude->path.size() == 2 && toText(*numbered).contains(standing));
+    CHECK(!parseManifest(standing, error) && error.contains("build line"));
+    using Side = ManifestAttitude::Side;
+    const auto side = [&](std::int32_t number) { return numbered->attitude->sideOf(number); };
+    CHECK(side(-500) == Side::Enemy && side(-499) == Side::Neutral && side(299) == Side::Neutral && side(300) == Side::Friend);
+    const auto friendless = parseManifest("build 1-2\nhostiles +0x40 exe:0x1234560 enemies=-500\n", error);
+    CHECK(friendless && friendless->attitude->sideOf(100'000) == Side::Neutral);
+    for (const char* bad : {"- exe:0x1234560 enemies=-500", "+0x40 exe:0x1234560", "+0x40 exe:0x1234560 enemies=x", "+0x40 exe:0x1234560 enemies=1 friends=1",
+                            "+0x40 exe:1234560 enemies=-500", "+0x40 exe:0x1234560 enemies=1 friends=2 more", "+0x40 exe:0x1234560 enemies=1 friend=2", "+0x40 exe:0x1234560 friends=2"})
+        CHECK(!parseManifest(std::string("build 1-2\nhostiles ") + bad + "\n", error) && error.starts_with("line 2: hostiles"));
     const auto listed = parseManifest("hostiles Agent AISubsystem GetEnemies {Agent} 4000\n", error);
     CHECK(listed && listed->hostiles->equals.empty() && listed->hostiles->args.size() == 2);
     // A game driving the world's time itself: its speed pinned.
@@ -3298,7 +3322,7 @@ static void setLines()
         CHECK(!rawField(bad));
     // A factor in a table of the executable: only as the exe class's, with a build line; 0 allowed among the factors.
     const auto inExe = exeField("0x1234560[/24].0x8>0x80:half");
-    CHECK(inExe && inExe->table == 0x1234560 && inExe->stride == 24 && inExe->pointer == 8 && inExe->inner == 0x80);
+    CHECK(inExe && inExe->table == 0x1234560 && inExe->stride == 24 && inExe->pointers == std::vector<std::int32_t>{8} && inExe->inner == 0x80);
     const auto some = exeField("0x1234560[35,84-149/24].0x8>0x80:half");
     CHECK(inExe && inExe->takes(0)); // no list: every entry
     CHECK(some && some->stride == 24 && some->takes(35) && some->takes(84) && some->takes(149));
@@ -3312,6 +3336,11 @@ static void setLines()
     const auto real = exeField("0x1234560[/24].0x8>0x64:float"), divisor = exeField("0x1234560[/24].0x8>0x64:1/float");
     CHECK(real && real->number == ExeField::Number::Float && divisor && divisor->number == ExeField::Number::Divisor && divisor->inner == 0x64);
     CHECK(!exeField("0x1234560[/24].0x8>0x62:float") && !exeField("0x1234560[/24].0x8>0x64:1/half")); // a float's place: every 4 bytes
+    // More pointers after the entry's own, each one's place a pointer's.
+    const auto further = exeField("0x1234560[/24].0x8>0xC0>0x10>0x4:float");
+    CHECK(further && (further->pointers == std::vector<std::int32_t>{8, 0xC0, 0x10}) && further->inner == 4);
+    for (const char* bad : {"0xC4>0x4:float", "C0>0x4:float", ">0x4:float", "0xC0>:float", "0x10000>0x4:float"})
+        CHECK(!exeField("0x1234560[/24].0x8>" + std::string(bad)));
     // The table's place and its entries' size, at their limits.
     CHECK(exeField("0x8[/8].0x0>0x80:half") && exeField("0x1234560[/1024].0x8>0x80:half"));
     CHECK(!exeField("0x0[/24].0x8>0x80:half") && !exeField("0x1234560[/1025].0x8>0x80:half"));
@@ -3333,7 +3362,7 @@ static void setLines()
     CHECK(!parseManifest("build 1-2\nchoice Prices Free exe 0x1234560[/24].0x8>0x80:half 0\n", error));
     CHECK(!parseManifest("build 1-2\nchoice Prices factors=1,2 exe 0x1234560[/24].0x8>0x80:half where Item=A\n", error));
     CHECK(!parseManifest("build 1-2\nchoice Prices Free exe Cost 0\n", error)); // the executable's: by factors only
-    CHECK(!parseManifest("choice Rich factors=1,0 Store Sets[].Max\n", error) && error.contains("containers"));
+    CHECK(parseManifest("choice Rich factors=1,0 Store Sets[].Max\n", error).has_value()); // a curve's keys: none ever rebuilt
     CHECK(parseManifest("choice Rich factors=1,0 Store Max\n", error).has_value());
     CHECK(!parseManifest("choice A factors=0,1 C F\n", error) && !parseManifest("choice A factors=1,-1 C F\n", error));
     CHECK(!rawField("0x10:i32") && !rawField("0x41A:i32") && !rawField("0x418") && !rawField("0x418:i16") && !rawField("HoursToWait"));
@@ -4131,7 +4160,7 @@ static void red4Manifest()
     CHECK(!red4Lines("title Give(1,,2)\n") && error.find("empty argument") != std::string::npos); // checked as calls
     CHECK(!xm::red4::parseManifest("game G\nexe G.exe\nengine redengine4\n", error) && error.find("addresses") != std::string::npos);
     // The menu's own page's patches: what the game does before any save.
-    const std::string redHead = "game G\nexe G.exe\nengine redengine4\naddresses g.json\nbase Wait +code 40 53\nbase Data 48 8B 05 ?? ?? ?? ??\n";
+    const std::string redHead = "game G\nexe G.exe\nengine redengine4\naddresses g.json\nbase Wait +code 40 53 48 83\nbase Data 48 8B 05 ?? ?? ?? ??\n";
     const auto patched = xm::red4::parseManifest(redHead + "patch pausewand \"Skip the logos\" Wait+2 B0 01\n", error);
     CHECK(patched && patched->startPatches.patches.size() == 1 && patched->startPatches.patches[0].pausewand && patched->startPatches.patches[0].place.offset == 2 && patched->startPatches.bases.size() == 2);
     CHECK(!xm::red4::parseManifest(redHead + "patch pausewand Skip Missing 90\n", error) && error.contains("no base line named Missing"));
@@ -5292,9 +5321,11 @@ static void memoryManifest()
 
     CHECK(!memoryLines("base World 48 8B 05 ?? ?? ?? ??\nchoice Brews factors=1,2 rows=30:Brew_ World float@18\n") && error.contains("rows="));
     // patch pausewand: the switch on the menu's own page.
-    const auto logos = memoryLines("base Logos +code 48 85 D2\npatch pausewand \"Skip intro logos\" Logos+18 90 90\npatch Other Logos 90\n");
+    const auto logos = memoryLines("base Logos +code 48 85 D2 74 07\npatch pausewand \"Skip intro logos\" Logos+3 90 90\npatch Other Logos 90\n");
     CHECK(logos && logos->patches.size() == 2 && logos->patches[0].pausewand && logos->patches[0].label == "Skip intro logos" &&
           !logos->patches[1].pausewand);
+    // A signature that stops before the bytes replaced: refused, for this kit's patches as for the others'.
+    CHECK(!memoryLines("base Logos +code 48 85 D2\npatch Skip Logos+2 90 90\n") && error.contains("past the signature of base Logos"));
     // patch world +menuopen: on the World page, written while the menu is open.
     const auto paused = memoryLines("base Pause +code 0F 84\npatch world \"Pause with the menu\" +menuopen Pause 0F 85\n");
     CHECK(paused && paused->patches.size() == 1 && paused->patches[0].world && paused->patches[0].menuOpen && !paused->patches[0].pausewand);
@@ -5740,12 +5771,13 @@ static void chromeManifest()
     CHECK(every && every->buttons[0].each->done == 0x2A && every->buttons[0].each->open == 0x3C);
     CHECK(every && every->buttons[0].place.hops == std::vector<std::uint32_t>({0, 8}));
     CHECK(every && every->buttons[1].each->done == 0 && every->buttons[1].each->open == 0);
-    const std::string code = "base Cost +code 48 8B C4\n";
+    const std::string code = "base Cost +code 48 8B C4 48 89\n";
     const auto free = withHero(code + "patch Free Cost+2 B0 01 C3\npatch world Free Cost 90\npatch pausewand Bars Cost 90\n");
     CHECK(free && free->patches.size() == 3 && free->patches[2].pausewand && !free->patches[2].world && !free->patches[0].pausewand);
     CHECK(free && free->patches[0].label == "Free" && free->patches[0].place.offset == 2 && !free->patches[0].world);
     CHECK(free && free->patches[0].bytes == std::vector<std::uint8_t>({0xB0, 0x01, 0xC3}) && free->patches[1].world);
     CHECK(!withHero("patch Free World 90\n") && error.contains("is no code"));
+    CHECK(!withHero(code + "patch Free Cost+3 B0 01 C3\n") && error.contains("past the signature of base Cost"));
     CHECK(!withHero(code + "hold Free World 8 byte:1\npatch Free Cost 90\n") && error.contains("a hold line has the same label"));
     CHECK(!withHero("patch Free Missing 90\n") && error.contains("no base line named Missing"));
     for (const char* wrong : {"patch Free Cost\n", "patch Free Cost 9\n", "patch world Free +menuopen Cost 90\n", "patch Free +fullwidth Cost 90\n", "patch pausewand world Free Cost 90\n"})
@@ -7147,6 +7179,11 @@ void overlayRules()
     CHECK((overlay::topOf(Row::Top, 1080, 220, 28, 30) == 28 && overlay::topOf(Row::Bottom, 1080, 220, 28, 30) == 830 &&
            overlay::topOf(Row::Middle, 1080, 220, 28, 30) == 430)); // centred, whatever the insets
 
+    // A marker follows what moves, unless the place read is no longer its own.
+    const overlay::Place last{10, 20, 1}, moved{14, 23, 1};
+    CHECK(overlay::placeAtFrame(last, std::nullopt) == last && overlay::placeAtFrame(last, moved) == moved);
+    CHECK(overlay::placeAtFrame(last, overlay::Place{0, 0, 0}) != last && overlay::placeAtFrame(last, overlay::Place{900, 20, 1}) == last &&
+          overlay::placeAtFrame(last, overlay::Place{std::numeric_limits<double>::quiet_NaN(), 20, 1}) == last);
     overlay::Slide slide;
     CHECK((!slide.known(5000))); // nowhere before it is told
     slide.to(0, 10, 20, 0, 0, 1000);
@@ -7455,7 +7492,7 @@ int g_tilesForgotten = 0;
 void startPatches()
 {
     std::string error;
-    const std::string lines = "base Films +code 40 53\npatch pausewand \"Skip the logos\" Films+2 EB\n";
+    const std::string lines = "base Films +code 40 53 48\npatch pausewand \"Skip the logos\" Films+2 EB\n";
     const auto one = [](const auto& manifest) {
         return manifest && manifest->startPatches.bases.size() == 1 && manifest->startPatches.patches.size() == 1 &&
                manifest->startPatches.patches[0].place.offset == 2;
@@ -7463,13 +7500,13 @@ void startPatches()
     CHECK(one(xm::cry::parseManifest("exe G.exe\nengine cryengine\n" + lines, error)));
     CHECK(one(xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\n" + lines, error)));
     CHECK(one(xm::parseManifest("game G\nexe G.exe\n" + lines, error)));
-    // Past its signature (two bytes), or within: the last can be written in another build of the game.
-    const auto past = [&](std::string_view patch) {
-        const auto manifest = xm::parseManifest(std::format("game G\nexe G.exe\nbase Films +code 40 53\npatch pausewand Skip {}\n", patch), error);
-        CHECK(manifest.has_value());
-        return manifest && xm::memory::pastSignature(manifest->startPatches);
+    // A signature (two bytes) that stops before the bytes replaced: refused.
+    const auto patched = [&](std::string_view patch) {
+        return xm::parseManifest(std::format("game G\nexe G.exe\nbase Films +code 40 53\npatch pausewand Skip {}\n", patch), error).has_value();
     };
-    CHECK(past("Films+2 EB") && past("Films+1 EB 00") && !past("Films+1 EB") && !past("Films EB 00"));
+    CHECK(patched("Films+1 EB") && patched("Films EB 00"));
+    for (const char* past : {"Films+2 EB", "Films+1 EB 00", "Films+7F EB"})
+        CHECK(!patched(past) && error.contains("past the signature of base Films"));
     const std::string baseless = "patch pausewand Skip Films EB\n";
     CHECK(!xm::cry::parseManifest("exe G.exe\nengine cryengine\n" + baseless, error) && error.contains("no base line named Films"));
     CHECK(!xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\n" + baseless, error) && error.contains("no base line named Films"));

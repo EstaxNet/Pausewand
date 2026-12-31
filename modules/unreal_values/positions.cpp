@@ -209,12 +209,10 @@ std::optional<std::array<double, 3>> placeOfRecord(std::uintptr_t system, const 
     if (ids.empty())
         return std::nullopt;
     for (const std::uintptr_t entry : tableAt(record.places, record.placeStride)) {
-        std::uintptr_t place = 0;
-        float at[3] = {};
-        if (const auto id = objects::numberThrough(*g_host, entry, {record.pointer, record.recordId}); id && std::ranges::contains(ids, *id) &&
-            g_host->read(entry + static_cast<std::uintptr_t>(record.pointer), &place, sizeof place) &&
-            g_host->read(place + static_cast<std::uintptr_t>(record.at), at, sizeof at))
-            return std::array<double, 3>{at[0], at[1], at[2]};
+        const auto id = objects::numberThrough(*g_host, entry, {record.pointer, record.recordId});
+        if (const std::uintptr_t at = id && std::ranges::contains(ids, *id) ? objects::addressThrough(*g_host, entry, {record.pointer, record.at}) : 0)
+            if (const auto place = objects::threeAt(*g_host, {at, false}))
+                return place;
     }
     return std::nullopt;
 }

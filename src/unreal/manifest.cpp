@@ -460,7 +460,7 @@ bool addListedDetail(const ManifestDetail& line, ManifestInventory& inventory)
 
 // A listed model's catalog line: <row structure of the pictures, or -> - title=<class>.<function> or
 // title=<namespace>:<key with {}> [describe=<suffix, or a key with {}>] [pictures=<path>]. Without a row structure, the
-// pictures are given by path.
+// pictures are given by path. Several keys, separated by |: an item without a text under one takes the next one's.
 bool parseListed(const std::vector<std::string>& words, int number, ManifestInventory& inventory, std::string& error)
 {
     std::string title, described, pictures;
@@ -477,9 +477,12 @@ bool parseListed(const std::vector<std::string>& words, int number, ManifestInve
     }
     const std::size_t colon = title.find(':'), dot = title.find('.');
     const bool keyed = colon != std::string::npos;
-    good = good && (keyed ? colon > 0 && title.find("{}", colon) != std::string::npos
+    const auto eachKeyed = [](std::string_view keys) {
+        return !keys.empty() && std::ranges::all_of(std::views::split(keys, '|'), [](auto key) { return std::string_view(key).contains("{}"); });
+    };
+    good = good && (keyed ? colon > 0 && eachKeyed(std::string_view(title).substr(colon + 1))
                           : dot != std::string::npos && dot > 0 && dot + 1 < title.size()) &&
-           (!keyed || described.empty() || described.contains("{}")) && (words[0] != "-" || !pictures.empty());
+           (!keyed || described.empty() || eachKeyed(described)) && (words[0] != "-" || !pictures.empty());
     if (!good) {
         error = std::format("line {}: catalog <row structure, or -> - title=<class>.<function> or title=<namespace>:<key with {{}}> "
                             "[describe=<suffix or key>] [pictures=<path>] (pictures= without a row structure)", number);
@@ -1186,8 +1189,13 @@ std::optional<ExeField> exeField(std::string_view field)
     found.entries = std::move(*entries);
     field.remove_prefix(listed + 1);
     found.stride = takeNumber(field, "].", false);
-    found.pointer = takeNumber(field, ">", true);
-    std::int32_t within = kLargestOffset; // the size of what holds the next place
+    std::int32_t within = found.stride; // the size of what holds the next place
+    do {
+        found.pointers.push_back(takeNumber(field, ">", true));
+        if (!fits(found.pointers.back(), kPointer, within))
+            return std::nullopt;
+        within = kLargestOffset;
+    } while (field.contains('>'));
     while (field.contains('[')) {
         auto list = takeList(field, within);
         if (!list)
@@ -1203,8 +1211,7 @@ std::optional<ExeField> exeField(std::string_view field)
         return std::nullopt;
     found.number = named->second;
     const std::int32_t size = found.number == ExeField::Number::Half ? kHalf : kInt; // a float is as long as an int
-    if (found.table <= 0 || found.table % kPointer || found.stride < kPointer || found.stride > kLargestEntry ||
-        !fits(found.pointer, kPointer, found.stride) || !fits(found.inner, size, within))
+    if (found.table <= 0 || found.table % kPointer || found.stride < kPointer || found.stride > kLargestEntry || !fits(found.inner, size, within))
         return std::nullopt;
     return found;
 }
@@ -1612,6 +1619,8 @@ std::string crossLineError(const Manifest& manifest)
         return "hold and scale lines in the executable (exe) need a build line";
     if (manifest.build.empty() && std::ranges::any_of(manifest.eaches, &ManifestEach::native))
         return "each lines calling the executable (exe:0x...) need a build line";
+    if (manifest.build.empty() && manifest.attitude)
+        return "a hostiles line calling the executable (exe:0x...) needs a build line";
     if (manifest.build.empty() && std::ranges::any_of(manifest.detects, needsExe))
         return "mark lines reading a table of the executable (@0x...) need a build line";
     // Scale lines of one label share one slider: one range. A slider's label is no switch's text (their settings would
@@ -2114,14 +2123,32 @@ std::optional<ManifestChoice> choiceOf(std::string_view remaining, std::string& 
         const auto factors = syntax::factorsDownToZero(choice.option);
         if (!factors || (choice.set.inExe() ? !exeField(choice.set.field) : choice.set.field.starts_with("0x")))
             return refuse("choice <label> factors=<1,1.5,2> <class> <field by name>, or exe 0xTABLE[/STRIDE].0xPOINTER>0xPLACE:half (or :i32, :float, :1/float)");
-        if (choice.set.nested() && std::ranges::contains(*factors, 0.0f))
-            return refuse("choice: a factor of 0 is not for a field through containers");
         choice.factors = *factors;
     }
     if (!parsed || (!times && (choice.set.inExe() || (choice.set.field.starts_with("0x") && (!rawField(choice.set.field) || !numeric)))))
         return refuse("choice <label> <option> <class> <field, or 0xOFFSET:i8|i32|i64> <number>, or "
                             "choice <label> factors=<factors> <class> <field> [where <field>=<names>]");
     return choice;
+}
+
+// A hostiles line of the native form: <+0x offsets> exe:0x<address> enemies=<most> [friends=<least>].
+std::optional<ManifestAttitude> attitudeOf(std::string_view rest)
+{
+    std::string ignored; // the caller says how the line is written
+    const auto line = syntax::setting(rest, ignored);
+    if (!line || line->words.size() != 2 || !line->flags.empty())
+        return std::nullopt;
+    const auto path = offsetSteps(line->words[0]);
+    const auto function = exeAddress(line->words[1]);
+    ManifestAttitude read;
+    if (!path || !function || !readNumber(line->option("enemies"), read.enemies))
+        return std::nullopt;
+    if (line->options.contains("friends") && (!readNumber(line->option("friends"), read.friends.emplace()) || *read.friends <= read.enemies))
+        return std::nullopt;
+    if (line->options.size() != (read.friends ? 2u : 1u)) // another option
+        return std::nullopt;
+    read.path = *path, read.function = *function;
+    return read;
 }
 
 // enemies <class> <health path> [tagged ...] [only] [once] [kill <function> <arguments>]; none when a word does not read.
@@ -2518,6 +2545,10 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!enemies)
                 return bad("enemies <class> <health path> [tagged <path> <name>] [only] [once] [kill <function> <arguments>]");
             manifest.enemies = std::move(*enemies);
+        } else if (key == "hostiles" && rest.contains("exe:")) { // and not kExe: one badly written is refused, not taken for names
+            manifest.attitude = attitudeOf(rest);
+            if (!manifest.attitude)
+                return bad("hostiles <+0x offsets from a character> exe:0x<address> enemies=<most> [friends=<least>]");
         } else if (key == "hostiles") {
             std::istringstream parts(rest);
             ManifestHostiles hostiles;
@@ -2992,6 +3023,15 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += " " + arg;
         if (!manifest.hostiles->equals.empty())
             text += " = " + manifest.hostiles->equals;
+        text += "\n";
+    }
+    if (manifest.attitude) {
+        text += "hostiles ";
+        for (std::size_t i = 0; i < manifest.attitude->path.size(); ++i)
+            text += std::format("{}+0x{:X}", i ? ">" : "", manifest.attitude->path[i]);
+        text += std::format(" {}{:X} enemies={}", ManifestEach::kExe, manifest.attitude->function, manifest.attitude->enemies);
+        if (manifest.attitude->friends)
+            text += std::format(" friends={}", *manifest.attitude->friends);
         text += "\n";
     }
     if (manifest.inventory)

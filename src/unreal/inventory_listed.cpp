@@ -17,6 +17,7 @@
 #include <cstring>
 #include <format>
 #include <optional>
+#include <ranges>
 #include <span>
 
 namespace xm::unreal {
@@ -229,33 +230,31 @@ std::unordered_map<std::string, std::uintptr_t> Inventory::listedPictures(Reader
     return pictures;
 }
 
-// The texts of `keys` with that suffix; for those without one, of the key at the same place in `others`. `whole` is false
-// when the game could not be asked them all: those left empty may have a text.
+// The texts of `keys` with that suffix; for those without one, of the key at the same place in `others`; then, for a
+// suffix of several ("a|b"), the same with the next one. `whole` is false when the game could not be asked them all:
+// those left empty may have a text.
 std::vector<std::string> Inventory::translatedOr(Reader& ue, const std::vector<std::string>& keys, const std::vector<std::string>& others,
                                                  const std::string& suffix, bool& whole)
 {
-    // A suffix, or a key with {} standing for the name (title=<namespace>:<key>).
-    const auto suffixed = [&](std::vector<std::string> names) {
-        for (std::string& name : names)
-            name = keyFor(name, suffix);
-        return names;
-    };
-    const auto own = translated(ue, suffixed(keys));
-    whole = own.has_value();
-    if (!whole)
-        return std::vector<std::string>(keys.size());
-    std::vector<std::string> texts = *own;
-    std::vector<std::size_t> missing;
-    std::vector<std::string> asked;
-    for (std::size_t i = 0; i < texts.size(); ++i)
-        if (texts[i].empty() && others[i] != keys[i])
-            missing.push_back(i), asked.push_back(others[i]);
-    if (asked.empty())
-        return texts;
-    const auto found = translated(ue, suffixed(asked));
-    whole = found.has_value();
-    for (std::size_t i = 0; whole && i < found->size(); ++i)
-        texts[missing[i]] = (*found)[i];
+    std::vector<std::string> texts(keys.size());
+    whole = true;
+    // Each a suffix, or a key with {} standing for the name (title=<namespace>:<key>).
+    for (const auto part : std::views::split(suffix, '|'))
+        for (const std::vector<std::string>* const names : {&keys, &others}) {
+            std::vector<std::size_t> missing;
+            std::vector<std::string> asked;
+            for (std::size_t i = 0; i < texts.size(); ++i)
+                if (texts[i].empty() && (names == &keys || others[i] != keys[i]))
+                    missing.push_back(i), asked.push_back(keyFor((*names)[i], std::string(std::string_view(part))));
+            if (asked.empty())
+                continue;
+            const auto found = translated(ue, asked);
+            whole = found.has_value();
+            if (!whole)
+                return texts;
+            for (std::size_t i = 0; i < found->size(); ++i)
+                texts[missing[i]] = (*found)[i];
+        }
     return texts;
 }
 

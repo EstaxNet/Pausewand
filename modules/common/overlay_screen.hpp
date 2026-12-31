@@ -73,6 +73,8 @@ void addPage(const PwHost* host, Switches& switches, const Page& page);
 std::uint32_t lineColor(std::size_t line);
 inline constexpr std::uint32_t kTheftColor = 0xFF3030F0;
 inline constexpr std::uint32_t kHostileColor = 0xFF3030FF;
+inline constexpr std::uint32_t kNeutralColor = 0xFF5AE0FF; // yellow: a character neither for nor against the player
+inline constexpr std::uint32_t kFriendColor = 0xFF5AD25A;  // green
 
 // The camera at this frame: its place, the direction it looks and its up (unit vectors), its focal length in pixels
 // (the screen's distance at which one unit across is one pixel: from the field of view the engine keeps), and whether

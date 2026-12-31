@@ -35,6 +35,8 @@ struct Sources {
     // A test of the characters the game lists as the player's enemies now (for "hostile" lines), made once per look;
     // none without the game's list (no hostiles line): a hostile line's conditions alone say who is an enemy.
     Hostile hostile;
+    // Instead of that test, the game's own number for each character (a hostiles line of the native form).
+    std::optional<xm::ManifestAttitude> attitude;
     // The marker set on the game's map: the "Map marker" switch.
     Marker marker;
     // The item definitions the player's recipes lack: the "Herbalist" switch. Game calls: every 30 s at most.

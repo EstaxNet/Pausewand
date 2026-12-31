@@ -188,6 +188,28 @@ struct ManifestHostiles {
     std::string equals;        // "": the function lists the enemies; else asked of each, an enemy when it returns this
 };
 
+// The same key for a game whose reckoning no reflection names: a native function of its executable (it needs the build
+// line) taking what `path` leads to from the player's character, then from another (8 bytes each), and answering how that
+// one stands with the player, a whole number: an enemy up to `enemies`, a friend from `friends`. Asked of every character
+// around at each look of the Overlay page: +hostile lines mark the enemies, the others whoever is none, and each marker
+// takes its color from it (red, yellow, green). No Kill nearby enemies comes of it.
+//     hostiles +0x120>+0x40 exe:0x1234560 enemies=-500 friends=300
+struct ManifestAttitude {
+    enum class Side { Enemy, Neutral, Friend };
+
+    std::vector<std::int32_t> path; // offsets, a pointer followed at each but the last
+    std::uint32_t function = 0;     // from the executable's base
+    std::int32_t enemies = 0;
+    std::optional<std::int32_t> friends; // none: no one shown as a friend
+
+    Side sideOf(std::int32_t number) const
+    {
+        if (number <= enemies)
+            return Side::Enemy;
+        return friends && number >= *friends ? Side::Friend : Side::Neutral;
+    }
+};
+
 // A game picture for the right panel: a texture by its asset path ("/Game/UI/T_Loading.T_Loading"), loaded through the
 // engine, and the offsets from the texture object down to its Direct3D texture (as an icon line's).
 struct ManifestArtwork {
@@ -405,7 +427,8 @@ struct ManifestInventory {
     ManifestCall titled, counted;
     std::string describeSuffix; // "" without descriptions; with `{}`, a key the item's id is put in, as titleKey's
     // Listed model by localization keys (title=<namespace>:<key>): the engine's text of that key in that namespace (a
-    // string table's), `{}` standing for the item's id (title=ST_Game:txt_goods_{}_title). titled is then empty.
+    // string table's), `{}` standing for the item's id (title=ST_Game:txt_goods_{}_title). titled is then empty. Several
+    // keys, separated by |, are tried in turn (describeSuffix too).
     std::string titleSpace, titleKey;
     // Listed model: the pictures are assets by path, this followed by the path each item gives after its "=" (the
     // texture's object name added when that path has none: Food/T_bread is Food/T_bread.T_bread).
@@ -794,7 +817,8 @@ struct ManifestSet {
 // of reflection: written only while it holds one of the values the label's lines know.
 // choice <label> <factors> <class> <field> times: a choice of factors ("1,1.25,1.5,2,3", the first 1: the game's own),
 // the field (an int, a float or a double, by name) of every object of the class at its own value times the factor
-// chosen (0 allowed, down to nothing, but not through containers: a rebuilt one's own 0 would pass for ours). Lines of
+// chosen (0 allowed, down to nothing; through containers, only those the game never rebuilds, such as a curve's keys: a
+// rebuilt one's own 0 would pass for ours). Lines of
 // one label give the same factors, and are all of this form or none.
 //     choice "Fast run" 1,1.25,1.5,2,3 MovementProfile:DA_Run WalkConfig.BaseSpeedScale times
 struct ManifestChoice {
@@ -829,7 +853,8 @@ std::optional<std::vector<std::int32_t>> pawnPath(std::string_view word);
 // the table (data, count) at `table` from the executable's base, in each of its entries of `stride` bytes the pointer at
 // `pointer`, and `inner` bytes past what it points to a half float (2 bytes); "[35,84-149/24]" takes these entries only,
 // counted from 0 (`entries`, each a first and a last; none: every one). `:i32` for an int, `:float` for a float, `:1/float`
-// for one the game divides by (its inverse is what is multiplied). Past the pointer, lists may lead to the number: "...0x8>0x18[0x4=1,5/96].0x8[/48].0x0:i32", the list (data, count) at 0x18, in each of its elements of 96
+// for one the game divides by (its inverse is what is multiplied). More pointers may follow the first ("...0x8>0xC0>0x4:float",
+// `pointers`). Past them, lists may lead to the number: "...0x8>0x18[0x4=1,5/96].0x8[/48].0x0:i32", the list (data, count) at 0x18, in each of its elements of 96
 // bytes whose int at 0x4 is 1 or 5 the list at 0x8, and the int each of its elements of 48 bytes starts with. Such an
 // address holds for one build of the game: the manifest needs its build line, and the choice is not offered on another
 // build. nullopt when not so written.
@@ -846,7 +871,8 @@ struct ExeField {
         Runs kinds;
         bool takes(std::int32_t kind) const { return among(kinds, kind); }
     };
-    std::int32_t table = 0, stride = 0, pointer = 0, inner = 0;
+    std::int32_t table = 0, stride = 0, inner = 0;
+    std::vector<std::int32_t> pointers; // the entry's, then each the one before it leads to
     Number number = Number::Half;
     Runs entries;
     std::vector<List> lists;
@@ -932,6 +958,7 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<ManifestEffect> effects;
     std::optional<ManifestEnemies> enemies;
     std::optional<ManifestHostiles> hostiles;
+    std::optional<ManifestAttitude> attitude; // a hostiles line of the native form
     memory::StartPatches startPatches; // base and patch lines: the menu's own page's switches
     std::optional<ManifestArtwork> artwork;
     std::vector<ManifestWorldMap> worldMaps; // the Map tab's layers, in the order of their lines

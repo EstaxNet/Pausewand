@@ -390,7 +390,7 @@ void watchWorld(std::string titleWorld)
         std::optional<xm::unreal::Reader> ue;
         xm::modules::TitleState title;
         for (;; Sleep(kLookEveryMs)) {
-            if (!ue && !(ue = xm::unreal::attach(readGame, reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr))))) {
+            if (!ue && !(ue = xm::unreal::attach(readGame, objects::loadedAt()))) {
                 Sleep(kNoTableYetMs);
                 continue;
             }
@@ -1017,6 +1017,15 @@ std::vector<xm::ManifestChoice> choicesOf(const xm::Manifest& manifest)
     return choices;
 }
 
+// The hostiles line's native function; none when the game is another build: its address would call something else.
+std::optional<xm::ManifestAttitude> attitudeOf(const xm::Manifest& manifest)
+{
+    if (!manifest.attitude || onItsBuild(manifest))
+        return manifest.attitude;
+    say("the hostiles line left out, its function's address made on another build");
+    return std::nullopt;
+}
+
 } // namespace
 
 PW_EXPORT bool pw_module_start(const PwHost* host)
@@ -1072,6 +1081,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                         // The game's list, read by the enemies module (an enemies line); without that line the test
                         // marks no one, rather than every character passing the line's conditions.
                         .hostile = manifest->hostiles ? unrealoverlay::Hostile(enemies::hostileTest) : unrealoverlay::Hostile{},
+                        .attitude = attitudeOf(*manifest),
                         .marker = manifest->marker ? unrealoverlay::Marker(positions::markerPlace) : unrealoverlay::Marker{},
                         .missing = manifest->recipes && manifest->inventory ? unrealoverlay::Missing(missingIngredients) : unrealoverlay::Missing{},
                         .playing = [] { return g_worldPlayed.load(); },

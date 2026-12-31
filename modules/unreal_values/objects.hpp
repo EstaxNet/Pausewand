@@ -56,6 +56,9 @@ bool settled(const PwHost& host, std::uintptr_t pawn);
 // A class by name (Reader::findClass, a walk of the object table), kept per name and thread while it lives. 0 if none.
 std::uintptr_t classNamed(const xm::unreal::Reader& ue, const PwHost& host, const std::string& name);
 
+// An address in the game's executable, as loaded; without one, where it starts.
+std::uintptr_t loadedAt(std::uint32_t address = 0);
+
 // Whether a manifest's `word` is `name`: a blueprint's name may have spaces ("Item ID"), which a word cannot hold: a '_'
 // there matches a space too.
 bool spells(std::string_view word, std::string_view name);
@@ -64,9 +67,17 @@ bool spells(std::string_view word, std::string_view name);
 // is many reads).
 std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uintptr_t structure, std::string_view name);
 
-// The whole number (int32) kept at the end of these offsets from `object`, each but the last a pointer followed (what the
-// engine does not describe); none when a pointer leads nowhere.
-std::optional<std::int32_t> numberThrough(const PwHost& host, std::uintptr_t object, const std::vector<std::int32_t>& offsets);
+// Where these offsets lead from `object`, each but the last a pointer followed (what the engine does not describe); 0 when
+// a pointer leads nowhere.
+std::uintptr_t addressThrough(const PwHost& host, std::uintptr_t object, const std::vector<std::int32_t>& offsets);
+// The number (an int32 unless said) kept there.
+template <typename Number = std::int32_t>
+std::optional<Number> numberThrough(const PwHost& host, std::uintptr_t object, const std::vector<std::int32_t>& offsets)
+{
+    Number number{};
+    const std::uintptr_t at = addressThrough(host, object, offsets);
+    return at && host.read(at, &number, sizeof number) ? std::optional(number) : std::nullopt;
+}
 
 // The text of that number in the executable's table (a title kept out of reflection), "" if none.
 std::string numberedName(const PwHost& host, std::int32_t number, const xm::NumberedText& text);
@@ -232,6 +243,15 @@ struct Placed {
     std::array<double, 3> at;
 };
 std::optional<Placed> placed(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object);
+// Three numbers of the game, where they are kept: doubles (Unreal 5) or floats.
+struct KeptThree {
+    std::uintptr_t address = 0;
+    bool doubles = true;
+};
+std::optional<std::array<double, 3>> threeAt(const PwHost& host, const KeptThree& kept);
+// Where an actor's place in the world is kept, to be read again by threeAt; none when it is attached to something (a place
+// in that thing's frame).
+std::optional<KeptThree> placeKept(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor);
 // How a component lies in its parent (in the world when it has none); none when it cannot be read.
 std::optional<xm::unreal::Attachment> attachmentOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t component);
 

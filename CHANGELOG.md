@@ -24,10 +24,14 @@ date; until then, everything is under "Unreleased".
 
 - The same option has the same name in every game; its value, shortcut and pin follow.
 - Manifests: a weight limit of the Auto loot tab may be asked of the game (`load=` and `limit=` with a function's name).
+- Manifests: a `patch` line is refused when its base's signature stops before the bytes replaced. Nothing could tell, in an updated game, that they were still the same.
+- Unreal kit: the overlay can color the characters by how they stand with the player, red, yellow or green, from a function of the game's code (`hostiles` with `exe:0x`).
+- Unreal kit, manifests: a number in the executable's tables may be behind several pointers (`.0x8>0xC0>0x4:float`) and as high as 100,000; a listed catalog's names may be under several keys (`title=<namespace>:<key>|<key>`); a `choice` factor of 0 is allowed through containers the game never rebuilds.
 - Saved positions: a hundred are kept, instead of twenty, before the oldest goes.
 
 ### Fixed
 
+- Unreal kit: the overlay's markers follow the characters at each frame. They were a second behind, metres away from someone running.
 - Inventory: with two items of the same name, checking one no longer checks the other, and the selection stays on the one chosen.
 - Saved positions, settings: a settings file that cannot be read is said on screen, once at each opening of the menu, when something would be saved, and in place of "Position saved" or "Forgotten".
 - Settings and saved positions: a file held by another program at the start is waited for; a damaged one is put aside and the copy made at the previous start is used.

@@ -59,6 +59,7 @@ constexpr unsigned long long kSlowMs = 50; // a look or a pass longer than this 
 std::atomic<std::uintptr_t> g_cursorAt = 0;
 std::atomic<std::uint8_t> g_cursorMask = 0;
 std::unordered_set<std::uintptr_t> g_missing; // the holder's thread only
+std::atomic<bool> g_placeDoubles = true;      // how the engine keeps a place (Point::placeAt): the same for every actor
 constexpr unsigned long long kRecipesMs = 30000; // the recipes asked again after this
 constexpr unsigned long long kRecipesRetryMs = 5000; // or after this when they could not be asked yet
 // The rarities' colors (0xAABBGGRR), from junk to mythic.
@@ -271,29 +272,105 @@ std::uint32_t rarityColor(const xm::ManifestDetect& line, int rarity)
     return kRarityColors[static_cast<std::size_t>(std::clamp(rarity - line.rarityLowest, 0, static_cast<int>(kRarityColors.size()) - 1))];
 }
 
+// How the characters around stand with the player, by the game's own number (Sources::attitude).
+using Side = xm::ManifestAttitude::Side;
+using Attitudes = std::unordered_map<std::uintptr_t, Side>;
+
+// A call of the attitude line's function for each of these characters, made on the game thread by askAttitudes.
+struct AttitudeCall {
+    const xm::ManifestAttitude& line;
+    const xm::unreal::Reader& ue; // the holder's: its thread waits for the call
+    std::uintptr_t pawn;
+    std::vector<std::pair<std::uintptr_t, std::int32_t>> characters; // each with its index, to know it freed
+    Attitudes answers;
+};
+
+// On the game thread, everything it takes read there: a character may leave between two of its ticks, and one freed since
+// it was listed is not asked.
+void askAttitudes(void* context)
+{
+    auto& call = *static_cast<AttitudeCall*>(context);
+    using Function = std::int32_t (*)(std::uintptr_t player, std::uintptr_t other);
+    const auto function = reinterpret_cast<Function>(objects::loadedAt(call.line.function));
+    // What the line's path leads to: the 8 bytes its function takes; 0 when unreadable.
+    const auto standing = [&](std::uintptr_t character) {
+        return objects::numberThrough<std::uintptr_t>(*g_host, character, call.line.path).value_or(0);
+    };
+    const std::uintptr_t player = standing(call.pawn);
+    for (const auto& [character, index] : call.characters)
+        if (const std::uintptr_t other = player && shown(call.ue, character, index) ? standing(character) : 0)
+            call.answers[character] = call.line.sideOf(function(player, other));
+}
+
+// A candidate still there and within `range` metres of `here`: its actor and its place.
+std::optional<objects::Placed> nearby(const xm::unreal::Reader& ue, const Candidate& candidate, const std::array<double, 3>& here, double range)
+{
+    if (!shown(ue, candidate.object, candidate.index))
+        return std::nullopt; // freed since its slice was walked
+    const auto there = objects::placed(ue, *g_host, candidate.object);
+    return there && objects::within(here, there->at, range * objects::kCmPerMetre) ? there : std::nullopt;
+}
+
+// Those of the characters the +hostile lines may name, all asked at once. The game busy (paused, loading): as they were.
+const Attitudes& attitudesNow(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& here, double range)
+{
+    static Attitudes known; // the holder's thread only
+    AttitudeCall call{*g_sources.attitude, ue, pawn, {}, {}};
+    for (const Candidate& candidate : g_candidates)
+        if (std::ranges::any_of(*candidate.lines, [](std::size_t l) { return g_lines[l].hostile; }))
+            if (const auto there = nearby(ue, candidate, here, range); there && there->actor != pawn)
+                call.characters.emplace_back(there->actor, objects::indexOf(*g_host, there->actor));
+    if (call.characters.empty())
+        return known;
+    const std::string failed = calls::callNative(pawn, askAttitudes, &call);
+    if (failed.empty())
+        known = std::move(call.answers);
+    static std::string told;
+    if (!calls::notTaken(failed) && std::exchange(told, failed) != failed && !failed.empty())
+        say("hostiles: not asked: " + failed);
+    return known;
+}
+
+// Where an actor's place is kept (Point::placeAt); 0 when it is attached to something.
+std::uintptr_t placeKept(const xm::unreal::Reader& ue, std::uintptr_t actor)
+{
+    const auto kept = objects::placeKept(ue, *g_host, actor);
+    if (!kept)
+        return 0;
+    g_placeDoubles = kept->doubles;
+    return kept->address;
+}
+
+// Where the marker of something at `at` stands, in metres: a little above it.
+overlay::Place markedAt(const std::array<double, 3>& at)
+{
+    return metres({at[0], at[1], at[2] + kLiftCm});
+}
+
 // What a candidate is now: the point it makes, or none (freed, out of range, used up, switched off, below the minimum
 // value, dead).
 std::optional<Found> pointOf(const xm::unreal::Reader& ue, const Candidate& candidate, const std::array<double, 3>& here,
-                             const overlay::Asked& asked, const std::function<bool(std::uintptr_t)>& hostile)
+                             const overlay::Asked& asked, const std::function<bool(std::uintptr_t)>& hostile, const Attitudes& attitudes)
 {
     const std::uintptr_t object = candidate.object;
-    if (!shown(ue, object, candidate.index))
-        return std::nullopt; // freed since its slice was walked
-    const auto there = objects::placed(ue, *g_host, object);
-    if (!there)
+    const auto there = nearby(ue, candidate, here, asked.range);
+    if (!there || objects::isDefault(ue, object)) // the near ones only first: a name (isDefault) is slow to read
         return std::nullopt;
     const auto& [actor, at] = *there;
-    // The near ones only first: a name (isDefault) is slow to read.
-    if (metres(std::hypot(at[0] - here[0], at[1] - here[1], at[2] - here[2])) > asked.range || objects::isDefault(ue, object))
-        return std::nullopt;
+    const auto attitude = attitudes.find(actor);
+    // Whether a line may take this character: by the game's number when it is known, its enemies +hostile lines' only;
+    // else a +hostile line asks the game's list of enemies, and without one its conditions alone say who is one (a line
+    // without any marks no one: the player's own character would pass).
+    const auto takes = [&](const xm::ManifestDetect& line) {
+        if (attitude != attitudes.end())
+            return line.hostile == (attitude->second == Side::Enemy);
+        return !line.hostile || (g_sources.hostile ? hostile && hostile(actor) : !line.conditions.empty());
+    };
     // The first line it passes; a line switched off keeps it from the next ones (rare equipment is no plain item),
     // an enemy excepted: a boss is one of the enemies while its own line is off.
     std::size_t index = g_lines.size();
     for (const std::size_t l : *candidate.lines)
-        // Without the game's list of enemies (no hostiles line), a hostile line's conditions alone say who is one; a line
-        // without any marks no one (the player's own character would pass).
-        if ((asked.lines[l] || !g_lines[l].hostile) && passes(ue, object, g_lines[l]) &&
-            (!g_lines[l].hostile || (g_sources.hostile ? hostile && hostile(actor) : !g_lines[l].conditions.empty()))) {
+        if ((asked.lines[l] || !g_lines[l].hostile) && passes(ue, object, g_lines[l]) && takes(g_lines[l])) {
             index = l;
             break;
         }
@@ -325,8 +402,12 @@ std::optional<Found> pointOf(const xm::unreal::Reader& ue, const Candidate& cand
     const bool priced = readItem(line.valuePath, &value, 4);
     if (!line.valuePath.empty() && asked.minimum > 0 && (!priced || value < asked.minimum))
         return std::nullopt;
-    Point point{.x = metres(at[0]), .y = metres(at[1]), .z = metres(at[2] + kLiftCm), .line = index,
-                .hostile = line.hostile, .treasure = line.treasure};
+    const auto [x, y, z] = markedAt(at);
+    Point point{.x = x, .y = y, .z = z, .line = index, .hostile = line.hostile, .treasure = line.treasure};
+    if (attitude != attitudes.end() && !line.hostile)
+        point.color = attitude->second == Side::Friend ? screen::kFriendColor : screen::kNeutralColor;
+    if (ue.isA(actor, "Pawn")) // a character walks: its marker follows it at each frame
+        point.placeAt = placeKept(ue, actor);
     // What names, colors and marks it: its item's title and price, its rarity, theft, a lock.
     if (definition) {
         point.title = titleOf(definition);
@@ -477,8 +558,9 @@ std::optional<Point> markerPoint(const xm::unreal::Reader& ue, std::uintptr_t pa
     const auto marker = g_sources.marker && std::atomic_ref(g_marker).load() ? g_sources.marker(ue, pawn) : std::nullopt;
     if (!marker)
         return std::nullopt;
-    const auto& [x, y, z] = *marker;
-    return Point{.x = metres(x), .y = metres(y), .z = metres((z == 0 ? here[2] : z) + kLiftCm), .title = xm::tr(overlay::kMapMarker),
+    const auto& [toX, toY, toZ] = *marker;
+    const auto [x, y, z] = markedAt({toX, toY, toZ == 0 ? here[2] : toZ});
+    return Point{.x = x, .y = y, .z = z, .title = xm::tr(overlay::kMapMarker),
                  .line = g_lines.size(), .color = overlay::kMapMarkerColor, .pinned = true};
 }
 
@@ -497,6 +579,7 @@ std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t p
         return std::nullopt;
     overlay::Look seen;
     seen.here = metres(*here);
+    seen.hereAt = placeKept(ue, pawn);
     if (!asked.points)
         return seen;
     walk(ue);
@@ -506,11 +589,14 @@ std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t p
     const bool settled = objects::settled(*g_host, pawn);
     const auto hostile = settled ? hostileTest(ue, pawn, asked) : nullptr;
     const unsigned long long hostileAt = GetTickCount64();
+    static const Attitudes kUnasked;
+    const Attitudes& attitudes = settled && g_sources.attitude ? attitudesNow(ue, pawn, *here, asked.range) : kUnasked;
+    const unsigned long long attitudesAt = GetTickCount64();
     askRecipes(ue, pawn, settled);
     const unsigned long long recipesAt = GetTickCount64();
     std::vector<Found> points;
     for (const Candidate& candidate : g_candidates)
-        if (auto point = pointOf(ue, candidate, *here, asked, hostile))
+        if (auto point = pointOf(ue, candidate, *here, asked, hostile, attitudes))
             points.push_back(std::move(*point));
     const unsigned long long pointsAt = GetTickCount64();
     static unsigned long long lookedAt = 0;
@@ -522,9 +608,9 @@ std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t p
     if (auto marker = settled ? markerPoint(ue, pawn, *here) : std::nullopt)
         seen.points.push_back(std::move(*marker));
     if (const unsigned long long took = GetTickCount64() - started; took > kSlowMs)
-        say(std::format("overlay: a look took {} ms ({} points of {} candidates; camera {}, walk {}, titles {}, hostile {}, recipes {}, "
+        say(std::format("overlay: a look took {} ms ({} points of {} candidates; camera {}, walk {}, titles {}, hostile {}, attitudes {}, recipes {}, "
                                         "points {})", took, points.size(), g_candidates.size(), cameraAt - started, walkedAt - cameraAt,
-                                        titledAt - walkedAt, hostileAt - titledAt, recipesAt - hostileAt, pointsAt - recipesAt));
+                                        titledAt - walkedAt, hostileAt - titledAt, attitudesAt - hostileAt, recipesAt - attitudesAt, pointsAt - recipesAt));
     return seen;
 }
 
@@ -909,6 +995,10 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         source.extras.push_back({"Herbalist", "The plants and items your known recipes lack are circled in gold.", &g_herbalist});
     source.view = viewNow;
     source.viewAtDraw = true;
+    source.placeNow = [](std::uintptr_t placeAt) -> std::optional<overlay::Place> {
+        const auto at = objects::threeAt(*g_host, {placeAt, g_placeDoubles});
+        return at ? std::optional(markedAt(*at)) : std::nullopt;
+    };
     source.look = [&holder](overlay::Asked asked, std::function<void(std::optional<overlay::Look>)> answer) {
         holder.run([asked = std::move(asked), answer = std::move(answer)](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
             answer(look(ue, pawn, asked));

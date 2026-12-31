@@ -79,6 +79,7 @@ struct Look {
     std::vector<Point> points;
     std::vector<bool> read;
     std::optional<Place> here;
+    std::uintptr_t hereAt = 0;  // where the game keeps it, read again at each frame as Point::placeAt
     std::optional<std::vector<std::size_t>> done;
 };
 
@@ -93,6 +94,8 @@ struct Source {
     // Instead of `points`, every line at once on the kit's own thread, `answer` called there when done (none: nothing
     // could be read). One at a time.
     std::function<void(Asked asked, std::function<void(std::optional<Look>)> answer)> look;
+    // Where the thing kept at Point::placeAt is now, at each frame: a plain memory read, as with viewAtDraw; may be empty.
+    std::function<std::optional<Place>(std::uintptr_t placeAt)> placeNow;
     std::chrono::milliseconds every{500};  // the points read again
     std::chrono::milliseconds fresh{2000}; // read longer ago, they are another place's (a loading screen)
     std::function<bool()> ready;                 // a save is in and its loading over: nothing drawn before

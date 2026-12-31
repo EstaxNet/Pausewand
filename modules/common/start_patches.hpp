@@ -120,12 +120,6 @@ inline void addStartPatches(const PwHost* host, const memory::StartPatches& line
         const HMODULE loaded = waitForLibrary(library);
         const auto code = reinterpret_cast<std::uintptr_t>(loaded);
         const std::string build = exeBuild(modulePath(loaded));
-        // Another build of the game: bytes written blindly would close it, at each start from the next on. None in part.
-        if (build != g_header->build && memory::pastSignature(lines)) {
-            say("start patches left out: made on another build of the game, past what their signatures tell");
-            g_host->fileWrite(file.c_str(), "", 0);
-            return;
-        }
         start_patches::Found found = kept;
         if (!same || kept.build != build) {
             if (kept.build == build) // another manifest's, maybe written already: given back before the search

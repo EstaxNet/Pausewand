@@ -97,14 +97,18 @@ std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uint
     return ofStructure[std::string(name)] = result;
 }
 
-std::optional<std::int32_t> numberThrough(const PwHost& host, std::uintptr_t object, const std::vector<std::int32_t>& offsets)
+std::uintptr_t addressThrough(const PwHost& host, std::uintptr_t object, const std::vector<std::int32_t>& offsets)
 {
     std::uintptr_t at = object;
     for (std::size_t i = 0; i + 1 < offsets.size(); ++i)
         if (!host.read(at + static_cast<std::uintptr_t>(offsets[i]), &at, sizeof at) || !at)
-            return std::nullopt;
-    std::int32_t number = 0;
-    return host.read(at + static_cast<std::uintptr_t>(offsets.back()), &number, sizeof number) ? std::optional(number) : std::nullopt;
+            return 0;
+    return at + static_cast<std::uintptr_t>(offsets.back());
+}
+
+std::uintptr_t loadedAt(std::uint32_t address)
+{
+    return reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + address;
 }
 
 std::string numberedName(const PwHost& host, std::int32_t number, const xm::NumberedText& text)
@@ -112,7 +116,7 @@ std::string numberedName(const PwHost& host, std::int32_t number, const xm::Numb
     constexpr std::int32_t kLongest = 128; // characters: an id
     if (number <= 0)
         return {};
-    const std::uintptr_t header = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + static_cast<std::uintptr_t>(text.table);
+    const std::uintptr_t header = loadedAt(static_cast<std::uint32_t>(text.table));
     std::uintptr_t entries = 0, characters = 0;
     std::int32_t count = 0, length = 0;
     if (!host.read(header, &entries, sizeof entries) || !host.read(header + sizeof entries, &count, sizeof count) || number >= count)
@@ -599,20 +603,19 @@ bool namesHold(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t 
 
 namespace {
 
+// Where a component's field of three numbers is kept.
+std::optional<KeptThree> keptThree(const xm::unreal::Reader& ue, std::uintptr_t component, std::string_view name)
+{
+    const auto field = fieldOf(ue, ue.classOf(component), name);
+    return field ? std::optional(KeptThree{component + static_cast<std::uintptr_t>(field->offset), field->size == sizeof(std::array<double, 3>)})
+                 : std::nullopt;
+}
+
 // A component's three numbers (a place, a rotation, a scale): floats on Unreal 4, doubles on Unreal 5.
 std::optional<std::array<double, 3>> threeOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t component, std::string_view name)
 {
-    const auto field = fieldOf(ue, ue.classOf(component), name);
-    if (!field)
-        return std::nullopt;
-    const std::uintptr_t address = component + static_cast<std::uintptr_t>(field->offset);
-    std::array<double, 3> numbers{};
-    if (field->size == sizeof(numbers))
-        return host.read(address, numbers.data(), sizeof(numbers)) ? std::optional(numbers) : std::nullopt;
-    float f[3] = {};
-    if (!host.read(address, f, sizeof(f)))
-        return std::nullopt;
-    return std::array<double, 3>{f[0], f[1], f[2]};
+    const auto kept = keptThree(ue, component, name);
+    return kept ? threeAt(host, *kept) : std::nullopt;
 }
 
 // Whether an attached component's place is kept in world coordinates all the same (bAbsoluteLocation). Not when its bit
@@ -631,6 +634,24 @@ std::optional<xm::unreal::Attachment> attachmentOf(const xm::unreal::Reader& ue,
     const auto location = threeOf(ue, host, component, "RelativeLocation"), rotation = threeOf(ue, host, component, "RelativeRotation"),
                scale = threeOf(ue, host, component, "RelativeScale3D");
     return location && rotation && scale ? std::optional(xm::unreal::Attachment{*location, *rotation, *scale}) : std::nullopt;
+}
+
+std::optional<std::array<double, 3>> threeAt(const PwHost& host, const KeptThree& kept)
+{
+    std::array<double, 3> numbers{};
+    if (kept.doubles)
+        return host.read(kept.address, numbers.data(), sizeof(numbers)) ? std::optional(numbers) : std::nullopt;
+    float f[3] = {};
+    if (!host.read(kept.address, f, sizeof(f)))
+        return std::nullopt;
+    return std::array<double, 3>{f[0], f[1], f[2]};
+}
+
+std::optional<KeptThree> placeKept(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t actor)
+{
+    const std::uintptr_t root = follow(ue, host, actor, std::string_view("RootComponent"));
+    const bool attached = root && !placedInWorld(ue, host, root) && follow(ue, host, root, std::string_view("AttachParent"));
+    return root && !attached ? keptThree(ue, root, "RelativeLocation") : std::nullopt;
 }
 
 std::uintptr_t controllerOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t pawn)

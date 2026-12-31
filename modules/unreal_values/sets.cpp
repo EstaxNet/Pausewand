@@ -544,11 +544,11 @@ std::vector<std::uintptr_t> exePlaces(const xm::ExeField& field, std::uintptr_t 
     std::unordered_set<std::uintptr_t> met;
     const auto entries = objects::tableEntries(*g_host, executable + static_cast<std::uintptr_t>(field.table), field.stride);
     for (std::size_t i = 0; i < entries.size(); ++i) {
-        std::uintptr_t pointed = 0;
-        if (!field.takes(static_cast<std::int32_t>(i)) ||
-            !g_host->read(entries[i] + static_cast<std::uintptr_t>(field.pointer), &pointed, sizeof pointed) || !pointed)
+        const auto pointed = field.takes(static_cast<std::int32_t>(i)) ? objects::numberThrough<std::uintptr_t>(*g_host, entries[i], field.pointers)
+                                                                       : std::nullopt;
+        if (!pointed || !*pointed)
             continue;
-        for (const std::uintptr_t holder : throughLists(field, pointed))
+        for (const std::uintptr_t holder : throughLists(field, *pointed))
             if (const std::uintptr_t place = holder + static_cast<std::uintptr_t>(field.inner); met.insert(place).second)
                 places.push_back(place);
     }
@@ -560,7 +560,7 @@ std::vector<std::uintptr_t> exePlaces(const xm::ExeField& field, std::uintptr_t 
 // asked (its own times the factor may be past kMostFactor).
 std::vector<Spot> exeSpots(Line& line, std::uintptr_t executable)
 {
-    constexpr float kMostFactor = 1000; // a game's own factor, or what a weapon hits for, at most
+    constexpr float kMostFactor = 100'000; // a game's own factor, health or distance (in cm: 1 km), at most
     const auto kept = line.spots.find(executable);
     const auto ours = [&](std::uintptr_t address, std::uint64_t bits) {
         return kept != line.spots.end() &&
@@ -777,7 +777,7 @@ void work(Group& group, const xm::unreal::Reader& ue)
     std::vector<SetTemplate> setTemplates; // the templates this walk sets: known to the next walks
     holdKnown(group, ue);
     // Lines in the executable: known at once, no object to look for.
-    const auto executable = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    const auto executable = objects::loadedAt();
     for (Line& line : group.lines)
         if (line.exe && line.originals.try_emplace(executable).second)
             setSpots(group, line, ue, executable, 0);

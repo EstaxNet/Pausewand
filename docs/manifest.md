@@ -303,6 +303,22 @@ when the menu forces a death. A game that answers, character by character, wheth
 so: the hostiles line's function is called for each character (`{character}` in its arguments, the object its path
 leads to, `-` for the character itself), and an enemy is one for whom it returns the value after `=`.
 
+A game whose reckoning no reflection names, but whose code has one function for it, gives that function's address:
+
+```
+hostiles <+0x offsets> exe:0x<address> enemies=<most> [friends=<least>]
+```
+
+It is called for every character around at each look of the Overlay page, with what the offsets lead to from the player's
+character, then from the other (8 bytes each), and answers a whole number: an enemy up to `enemies=`, a friend from
+`friends=`. The `+hostile` marks take the enemies only, the others whoever is none, and each marker its color: red for an
+enemy, yellow for the others, green for a friend. An address holds for one build of the game: the `build` line is needed, and
+on another build the function is not called. No "Kill nearby enemies" comes of it.
+
+```
+hostiles +0x120>+0x40 exe:0x1234560 enemies=-500 friends=300
+```
+
 `once`, before `kill`, says the kill function is the game's own death rather than a hit, which takes seconds and
 starts over at each call (a game's took 10 to 21 s): a summon removed is called again only every 25 s while it is
 still there (a call made while it was still arriving was ignored), 75 s in all. Without it, a summon removed is hit
@@ -639,21 +655,23 @@ choice "Easy parry" factors=1,1.5,2,3,5 CombatConfig "Perfect Window Frames"
 choice "Effects last longer" factors=1,2,3,5 Effect_C:Default__** Duration
 ```
 
-A factor may be 0 (`1,0.5,0.1,0`: down to nothing), but not on a field through containers (`[]`, `{}`).
+A factor may be 0 (`1,0.5,0.1,0`: down to nothing). On a field through containers (`[]`, `{}`), only where the game never
+rebuilds them, such as a curve's keys: in one rebuilt, an element holding 0 would pass for one of ours.
 
 A factor the game keeps in a table of its executable (its difficulties' prices, say) is reached with `exe` for the class:
 `0x1234560[/24].0x8>0x80:half` is, in the table at `0x1234560` from the executable's base (its data pointer, then its
 count), whose entries are 24 bytes each, the half float (2 bytes) at `0x80` in what each entry's pointer at `0x8` leads
 to. Every entry is multiplied (with `[35,84-149/24]`, these only, counted from 0), and gets its own value back at ×1.
 Such an address holds for one build: the manifest needs its `build` line, and on another build the row is not shown;
-nothing is written either where the values are no factors (0 to 1000).
+nothing is written either where the values are no factors (0 to 100,000).
 
 ```
 choice "Shop prices" factors=1,0.5,0.1,0 exe 0x1234560[/24].0x8>0x80:half
 ```
 
 `:i32` is an int instead, `:float` a float, and `:1/float` a float the game divides by, so that the factor multiplies what
-comes of it: a kick that is a distance's inverse is halved by doubling that distance. Lists may lead to the number, past the pointer: in `0x1234560[/24].0x8>0x18[0x4=1,5/96].0x8[/48].0x0:i32`,
+comes of it: a kick that is a distance's inverse is halved by doubling that distance. More pointers may follow the entry's
+own: `0x1234560[/24].0x8>0xC0>0x4:float`. Lists may lead to the number, past the pointer: in `0x1234560[/24].0x8>0x18[0x4=1,5/96].0x8[/48].0x0:i32`,
 the list (its data pointer, then its count) at `0x18`, the elements of 96 bytes whose int at `0x4` is 1 or 5 (`[/96]`: every
 one), the list at `0x8` in each, and the int its elements of 48 bytes start with.
 
@@ -1170,6 +1188,8 @@ remove AddItem text:{id} -{count}
 
 A game that names its items by localization keys gives `title=<namespace>:<key>` instead, `{}` standing for the id: the
 engine's text of that key, in the player's language (`title=ST_Game:txt_goods_{}_title describe=txt_goods_{}_desc`).
+Items named under different keys: several, separated by `|` (`title=ST_Game:txt_goods_{}_title|txt_plans_{}_title`), an
+item without a text under one taking the next one's.
 A game without a table of pictures gives `-` for the row structure and `pictures=<path>`: each item's `=` then names its
 texture's path after it (`Food/T_bread`, its object's name added when left out; a whole path when it starts with
 `/`). A listed catalog may have no `remove` line: its items are then only added.
@@ -1282,9 +1302,9 @@ leave behind what its caller reads: an answer it would have filled is emptied, o
 
 These films are often asked for before the first picture, thus before the modules run. The menu keeps the places found in the player's
 settings (`start/<exe>.txt`) and writes the switches left on as soon as the game's code is loaded, in the very same build only: a switch
-just turned on, or a game just updated, may show its screens once more. When a patch writes past its signature's bytes, none is written in
-another build than the manifest's `build` line: a longer signature, reaching the bytes replaced, holds across updates. The same lines and
-the same file serve the [REDengine 3](redengine3.md), [REDengine 4](redengine4.md) and [CryEngine](cryengine.md) kits.
+just turned on, or a game just updated, may show its screens once more. The signature must reach the bytes replaced (and better, where a
+jump written there lands): found in an updated game, it then tells that they are still the same. The same lines and the same file serve
+the [REDengine 3](redengine3.md), [REDengine 4](redengine4.md) and [CryEngine](cryengine.md) kits.
 
 ## The title screen
 

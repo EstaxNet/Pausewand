@@ -765,8 +765,9 @@ std::optional<Base> baseOf(const std::string& rest, const std::vector<Base>& bas
 // A patch line's switch; none (with `why` when a byte is wrong) when it does not read.
 inline constexpr std::string_view kPatchUsage = "patch <label> <base>[+<hex>] <hex byte>...";
 std::optional<CodePatch> patchOf(const std::string& rest, std::string& why);
-// What is wrong with those patches' bases: one that is no code. "" when nothing is.
-std::string patchedNoCode(const std::vector<CodePatch>& patches, const std::vector<Base>& bases);
+// What is wrong with those patches' bases: one that is no code, or whose signature stops before the bytes replaced (found in
+// another build of the game, it would not tell that they are still the same: written blindly, they close it). "" when nothing is.
+std::string patchesError(const std::vector<CodePatch>& patches, const std::vector<Base>& bases);
 
 // The base and patch lines of a kit that reads nothing else in the game's code: `patch pausewand` alone, what the game does
 // before any save (its first screens; modules/common/start_patches.hpp).
@@ -781,9 +782,6 @@ inline bool startPatchKey(std::string_view key) { return key == "base" || key ==
 std::string addStartPatch(std::string_view key, const std::string& rest, StartPatches& lines, std::string& why);
 // What is wrong between those lines: a patch whose base is missing, or no code. "" when nothing is.
 std::string startPatchesError(const StartPatches& lines);
-// Whether one of those patches writes past its signature's bytes: found, that signature does not tell that the code there is
-// still the one the patch was made on.
-bool pastSignature(const StartPatches& lines);
 
 std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::string& why);
 std::optional<Show> showOf(const std::string& rest, std::string& usage, std::string& why);

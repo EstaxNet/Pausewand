@@ -533,7 +533,7 @@ std::string missing(const Manifest& manifest)
     for (const memory::CodePatch& patch : manifest.patches) // each kind makes its own switch: two rows of one name
         if (std::ranges::contains(manifest.holds, patch.label, &memory::Hold::label))
             return "patch " + patch.label + ": a hold line has the same label";
-    if (const std::string wrong = memory::patchedNoCode(manifest.patches, manifest.bases); !wrong.empty())
+    if (const std::string wrong = memory::patchesError(manifest.patches, manifest.bases); !wrong.empty())
         return wrong;
     return memory::multipliersDiffer(manifest.choices);
 }

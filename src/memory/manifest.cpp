@@ -1264,12 +1264,16 @@ std::string multipliersDiffer(const std::vector<Multiplier>& lines)
     return {};
 }
 
-std::string patchedNoCode(const std::vector<CodePatch>& patches, const std::vector<Base>& bases)
+std::string patchesError(const std::vector<CodePatch>& patches, const std::vector<Base>& bases)
 {
     for (const CodePatch& patch : patches) {
         const auto base = std::ranges::find(bases, patch.place.base, &Base::name);
-        if (base != bases.end() && !base->code)
+        if (base == bases.end())
+            continue;
+        if (!base->code)
             return std::format("patch {}: base {} is no code (+code)", patch.label, patch.place.base);
+        if (patch.place.offset + patch.bytes.size() > parsePattern(base->signature).size())
+            return std::format("patch {}: it writes past the signature of base {}, which must reach the bytes replaced", patch.label, patch.place.base);
     }
     return {};
 }
@@ -1326,15 +1330,7 @@ std::string startPatchesError(const StartPatches& lines)
     for (const CodePatch& patch : lines.patches)
         if (!lines.baseOf(patch))
             return std::format("patch {}: no base line named {}", patch.label, patch.place.base);
-    return patchedNoCode(lines.patches, lines.bases);
-}
-
-bool pastSignature(const StartPatches& lines)
-{
-    return std::ranges::any_of(lines.patches, [&](const CodePatch& patch) {
-        const Base* const base = lines.baseOf(patch);
-        return base && patch.place.offset + patch.bytes.size() > parsePattern(base->signature).size();
-    });
+    return patchesError(lines.patches, lines.bases);
 }
 
 // The option `name=`'s text, taken out of the words; none when it is missing.
@@ -1914,7 +1910,7 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return "storage and storagecount go together, with the inventory lines (their entries' layout)";
     if (!manifest.items.empty() && !manifest.catalog())
         return "items lines need messages, params and give lines";
-    if (const std::string wrong = patchedNoCode(manifest.patches, manifest.bases); !wrong.empty())
+    if (const std::string wrong = patchesError(manifest.patches, manifest.bases); !wrong.empty())
         return wrong;
     for (const auto& [use, name] : {std::pair{"give", manifest.giveFunction}, std::pair{"tick", manifest.tick}}) {
         const auto function = std::ranges::find(manifest.bases, name, &Base::name);

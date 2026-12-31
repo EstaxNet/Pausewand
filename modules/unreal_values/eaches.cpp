@@ -307,12 +307,6 @@ struct NativeCall {
     std::uint32_t item = 0; // {item}
 };
 
-// An address in the game's executable, as loaded.
-std::uintptr_t loadedAt(std::uint32_t address)
-{
-    return reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + address;
-}
-
 // The words as the machine passes them, in order, zeros after; false when one is none: no call to make. `out`: what an
 // "out" word points to.
 bool nativeWords(const NativeCall& call, std::uint64_t (&words)[xm::ManifestEach::kMostNative], std::uint64_t& out)
@@ -326,7 +320,7 @@ bool nativeWords(const NativeCall& call, std::uint64_t (&words)[xm::ManifestEach
                 return false;
             word = static_cast<std::uint32_t>(*number);
         } else if (const auto address = xm::exeAddress(arg)) {
-            if (!g_host->read(loadedAt(*address), &word, sizeof word) || !word)
+            if (!g_host->read(objects::loadedAt(*address), &word, sizeof word) || !word)
                 return false;
         } else if (arg == xm::ManifestEach::kOut) {
             word = reinterpret_cast<std::uint64_t>(&out);
@@ -355,7 +349,7 @@ bool madeNative(const NativeCall& call)
     using Eight = std::uint64_t (*)(std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t);
     static_assert(xm::ManifestEach::kMostNative == 8);
     // More arguments than the function takes: on 64-bit Windows the caller's own, not looked at.
-    reinterpret_cast<Eight>(loadedAt(*xm::exeAddress(call.line.function)))(
+    reinterpret_cast<Eight>(objects::loadedAt(*xm::exeAddress(call.line.function)))(
         words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]);
     return true;
 }
@@ -368,7 +362,7 @@ void runNative(void* context)
 // The entry of an item in the game's table of items, by its number; 0 when unread.
 std::uintptr_t itemEntry(const xm::EachLoot::Entries& entries, std::uint32_t number)
 {
-    std::uintptr_t block = loadedAt(static_cast<std::uint32_t>(entries.table));
+    std::uintptr_t block = objects::loadedAt(static_cast<std::uint32_t>(entries.table));
     std::uint32_t place = number & static_cast<std::uint32_t>(entries.mask);
     for (const auto size = static_cast<std::uint32_t>(entries.block); place >= size; place -= size)
         if (!g_host->read(block, &block, sizeof block) || !block)
@@ -379,21 +373,15 @@ std::uintptr_t itemEntry(const xm::EachLoot::Entries& entries, std::uint32_t num
 // The numbers of what a bag holds, read at once: a call may free the bag with its last item.
 std::vector<std::uint32_t> itemsIn(const xm::EachLoot& loot, std::uintptr_t object)
 {
-    constexpr std::int32_t kMostItems = 512; // more: not a bag's count
-    std::uintptr_t at = object;
-    for (std::size_t i = 0; i + 1 < loot.items.size(); ++i)
-        if (!g_host->read(at + static_cast<std::uintptr_t>(loot.items[i]), &at, sizeof at) || !at)
-            return {};
-    at += static_cast<std::uintptr_t>(loot.items.back());
-    std::uintptr_t first = 0;
-    std::int32_t count = 0;
-    if (!g_host->read(at, &first, sizeof first) || !g_host->read(at + sizeof first, &count, sizeof count) || !first || count <= 0 || count > kMostItems)
+    constexpr std::size_t kMostItems = 512; // more: not a bag's count
+    const std::uintptr_t list = objects::addressThrough(*g_host, object, loot.items);
+    const auto places = list ? objects::tableEntries(*g_host, list, loot.stride) : std::vector<std::uintptr_t>{};
+    if (places.size() > kMostItems)
         return {};
     constexpr std::uint32_t kTaken = 0xFFFFFFFF; // the place of an item gone
     std::vector<std::uint32_t> found;
-    for (std::int32_t i = 0; i < count; ++i) {
+    for (const std::uintptr_t place : places) {
         std::uint32_t number = kTaken;
-        const std::uintptr_t place = first + static_cast<std::uintptr_t>(i) * static_cast<std::uintptr_t>(loot.stride);
         if (g_host->read(place, &number, sizeof number) && number != kTaken && number != 0)
             found.push_back(number);
     }
@@ -636,8 +624,7 @@ std::optional<float> weightOf(const xm::unreal::Reader& ue, const std::string& l
     }
     if (!number->native())
         return objects::numberOf(ue, *g_host, g_pawn, number->field);
-    const auto bits = objects::numberThrough(*g_host, number->exe ? loadedAt(0) : g_pawn, number->path);
-    return bits ? std::optional(std::bit_cast<float>(*bits)) : std::nullopt;
+    return objects::numberThrough<float>(*g_host, number->exe ? objects::loadedAt() : g_pawn, number->path);
 }
 
 // Whether the character carries too much, by the line's full=.
