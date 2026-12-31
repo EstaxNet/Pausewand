@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-31
+
 ### Added
 
 - Overlay, every kit: a line can mark who is neither for nor against the player in yellow (`+neutral`, off at first) or their allies in green (`+friend`). Neither an enemy nor an ally is ever shown as a passer-by, their own lines switched off or not.
