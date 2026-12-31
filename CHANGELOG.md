@@ -9,6 +9,10 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Fixed
+
+- Unreal kit: a `block` line reading behind a parameter shorter than it expects no longer leaves an access violation in the log (it was caught, and the call let through).
+
 ## [0.11.3] - 2026-12-31
 
 ### Added

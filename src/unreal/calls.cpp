@@ -183,7 +183,7 @@ std::uintptr_t heldAt(const void* params, const xm::unreal::Location& at)
     __try {
         std::memcpy(&word, static_cast<const std::uint8_t*>(params) + at.offset, sizeof(word));
         if (at.inner >= 0)
-            word = word ? *reinterpret_cast<const std::uintptr_t*>(word + static_cast<std::uintptr_t>(at.inner)) : 0;
+            word = word ? xm::own_memory::wordBehind(word, static_cast<std::uintptr_t>(at.inner)) : 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }

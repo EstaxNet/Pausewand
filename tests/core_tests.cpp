@@ -16,6 +16,7 @@
 #include "core/menu.hpp"
 #include "store/layers.hpp"
 #include "store/store.hpp"
+#include "core/own_memory.hpp"
 #include "core/pattern.hpp"
 #include "core/pixels.hpp"
 #include "core/report.hpp"
@@ -4430,6 +4431,23 @@ static void detourCallBefore()
     VirtualFree(reserved, 0, MEM_RELEASE);
 }
 
+// A word read behind a pointer, in its page and past it: where the memory ends, nothing, and no fault (none is caught here).
+static void checkWordBehind()
+{
+    constexpr std::size_t kPage = 0x1000;
+    auto* const two = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 3 * kPage, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(two && VirtualAlloc(two, 2 * kPage, MEM_COMMIT, PAGE_READWRITE));
+    const auto base = reinterpret_cast<std::uintptr_t>(two);
+    const auto put = [&](std::size_t at, std::uintptr_t value) { std::memcpy(two + at, &value, sizeof(value)); };
+    put(0x18, 0x1234), put(kPage - 8, 0x5678), put(kPage, 0x9ABC), put(2 * kPage - 8, 0xDEF0);
+    CHECK(xm::own_memory::wordBehind(base + 8, 0x10) == 0x1234);
+    CHECK(xm::own_memory::wordBehind(base + kPage - 0x10, 8) == 0x5678); // the page's last word
+    CHECK(xm::own_memory::wordBehind(base + kPage - 0x10, 0x10) == 0x9ABC); // the next page's first
+    CHECK(xm::own_memory::wordBehind(base + 2 * kPage - 0x10, 8) == 0xDEF0);
+    CHECK(xm::own_memory::wordBehind(base + 2 * kPage - 0x10, 0x10) == 0); // no memory there
+    VirtualFree(two, 0, MEM_RELEASE);
+}
+
 static bool g_answer = false;
 static bool answerCall()
 {
@@ -7757,6 +7775,7 @@ int main()
     memoryTexts();
     memoryArchives();
     detourCallBefore();
+    checkWordBehind();
     detourAnswers();
     detourCallAfter();
     red4Bindings();

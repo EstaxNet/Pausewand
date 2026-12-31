@@ -46,4 +46,16 @@ inline std::optional<std::uintptr_t> readPointer(std::uintptr_t address)
     return readAs<std::uintptr_t>(address);
 }
 
+// The word `inner` bytes after `pointed`, 0 if there is none: for a read made at each of a game's calls, on something
+// maybe shorter than that. In the page pointed to it is read at once (the caller guards it); past it, where the memory
+// may end, through the system, without a fault: even a guarded one is an error in the player's log.
+inline std::uintptr_t wordBehind(std::uintptr_t pointed, std::uintptr_t inner)
+{
+    constexpr std::uintptr_t kPage = 0x1000;
+    const std::uintptr_t at = pointed + inner;
+    if (pointed / kPage == (at + sizeof(at) - 1) / kPage)
+        return *reinterpret_cast<const std::uintptr_t*>(at);
+    return readPointer(at).value_or(0);
+}
+
 } // namespace xm::own_memory
