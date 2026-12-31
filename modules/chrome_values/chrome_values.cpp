@@ -362,6 +362,7 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
         const auto [x, y, z] = overFeet(found.at);
         overlay::Point point{x, y, z};
         point.id = std::format("{:x}", found.id);
+        point.placeAt = found.placeAt;
         point.title = titleOf(found.presets);
         point.line = line;
         point.hostile = mark.hostile;
@@ -429,6 +430,9 @@ void startOverlay(const PwHost* host)
         source.marks.push_back({overlay::kMapMarker, "pin", false, overlay::kMapMarkerLine});
     source.view = overlayView;
     source.points = overlayPoints;
+    source.placeNow = [](std::uintptr_t placeAt) {
+        return xm::chrome::placeKept(placeAt).transform(overFeet);
+    };
     source.ready = [] { return worldNow() != 0; };
     source.hidesNow = [] { return g_gameStopped.load() || gameHides(); };
     source.threat = std::ranges::any_of(g_manifest->marks, &xm::chrome::MarkLine::hostile);

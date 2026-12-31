@@ -9,6 +9,7 @@
 
 #include "red3/manifest.hpp"
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -133,7 +134,10 @@ std::optional<GameCamera> gameCamera(const CameraLayout& layout);
 struct Spot {
     float x = 0, y = 0, z = 0;
     std::uintptr_t object = 0;
+    std::uintptr_t placeAt = 0; // where its x, y, z are kept, to be read again (placeKept)
 };
+// The x, y, z kept there now; none when they are no numbers. A plain memory read, on any thread.
+std::optional<std::array<float, 3>> placeKept(std::uintptr_t placeAt);
 std::optional<std::vector<Spot>> spots(std::string_view array);
 
 // An actor's health as a part of its most, 0 to 1 (the health line's layout); none if it cannot be read.

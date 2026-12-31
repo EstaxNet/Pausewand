@@ -102,7 +102,8 @@
 //                                       {minimum} or more, when named: the page's Minimum value), one per line,
 //                                       "x y z", then by tabs its title, its flags (s: theft, l: locked, h: an enemy,
 //                                       in red and for the threat alert, t: a treasure, for the detector) and the
-//                                       thing's own id (with it, the session summary counts a point gone while near),
+//                                       thing's own id (with it, the session summary counts a point gone while near;
+//                                       tostring(e.__this): the mark also follows it at each frame),
 //                                       then an enemy's bars, 0 to 1: its health, and what is left before it staggers;
 //                                       icon: chest, gem, sword, swords, leaf, bag, scales, or another word for a ring
 //
@@ -135,6 +136,7 @@
 #include <array>
 #include <map>
 #include <optional>
+#include <span>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -335,6 +337,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 // A mark line's answer, one row of it: "x y z", title, flags, id, bars, split by tabs; empty for those missing.
 inline constexpr std::size_t kMarkFields = 5;
 std::array<std::string, kMarkFields> markFields(std::string_view row);
+
+// The last hexadecimal number of a text ("userdata: 05000000000005FE", what tostring gives for a native object), 0 when none.
+std::uint64_t lastHex(std::string_view text);
+
+// Among an entity's first members, the first float of its place, `place` as the game just said it: the last column of its
+// world matrix (three rows of four), wherever this game's version keeps it.
+inline constexpr std::size_t kMatrixRow = 4; // floats
+std::optional<std::size_t> placeAmong(std::span<const float> members, const std::array<double, 3>& place);
 
 // Where a position line says the character stands: "x y z map" (the map a word); nullopt for anything else.
 struct Place {

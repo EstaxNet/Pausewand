@@ -31,7 +31,7 @@ date; until then, everything is under "Unreleased".
 
 ### Fixed
 
-- Unreal kit: the overlay's markers follow the characters at each frame. They were a second behind, metres away from someone running.
+- Every kit: the overlay's markers follow the characters at each frame. They were half a second to a second behind, metres away from someone running.
 - Inventory: with two items of the same name, checking one no longer checks the other, and the selection stays on the one chosen.
 - Saved positions, settings: a settings file that cannot be read is said on screen, once at each opening of the menu, when something would be saved, and in place of "Position saved" or "Forgotten".
 - Settings and saved positions: a file held by another program at the start is waited for; a damaged one is put aside and the copy made at the previous start is used.

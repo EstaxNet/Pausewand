@@ -108,8 +108,11 @@ struct Found {
     Vec3 at{};
     std::string presets;
     float health = -1;
+    std::uintptr_t placeAt = 0; // where the engine keeps its place, to be read again (placeKept)
 };
 bool readAround(const MarkLine& mark, float range, std::vector<Found>& found, std::string& why);
+// The place kept there now (Found::placeAt): plain memory reads, on any thread; none when unread.
+std::optional<Vec3> placeKept(std::uintptr_t placeAt);
 
 // The characters of that mark line alive within `range` metres killed, `kill` the offset of the game's function in the
 // functions of what their health lies in: how many in `killed`.

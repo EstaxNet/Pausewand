@@ -9,6 +9,8 @@
 #include "core/text_pieces.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <set>
 #include <sstream>
 #include <iterator>
@@ -558,6 +560,29 @@ static std::array<std::string, N> tabbed(std::string_view row)
 std::array<std::string, kMarkFields> markFields(std::string_view row)
 {
     return tabbed<kMarkFields>(row);
+}
+
+std::uint64_t lastHex(std::string_view text)
+{
+    constexpr const char* kDigits = "0123456789abcdefABCDEF";
+    const std::size_t end = text.find_last_of(kDigits);
+    if (end == std::string_view::npos)
+        return 0;
+    const std::size_t before = text.find_last_not_of(kDigits, end);
+    const std::size_t start = before == std::string_view::npos ? 0 : before + 1;
+    std::uint64_t value = 0;
+    std::from_chars(text.data() + start, text.data() + end + 1, value, 16);
+    return value;
+}
+
+std::optional<std::size_t> placeAmong(std::span<const float> members, const std::array<double, 3>& place)
+{
+    constexpr double kMoved = 1; // metres: it goes on between the game's answer and this read
+    for (std::size_t at = 0; at + 2 * kMatrixRow < members.size(); ++at)
+        if (std::abs(members[at] - place[0]) <= kMoved && std::abs(members[at + kMatrixRow] - place[1]) <= kMoved &&
+            std::abs(members[at + 2 * kMatrixRow] - place[2]) <= kMoved)
+            return at;
+    return std::nullopt;
 }
 
 std::vector<LootRow> lootRows(std::string_view text)

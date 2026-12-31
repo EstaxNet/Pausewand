@@ -5,6 +5,7 @@
 
 #include "core/bytes.hpp"
 #include "core/executable.hpp"
+#include "core/own_memory.hpp"
 #include "core/path_text.hpp"
 #include "core/read_number.hpp"
 #include "red4/game_thread.hpp"
@@ -40,6 +41,8 @@ namespace {
 
 constexpr float kFixedPointOne = 131072;           // a WorldPosition's coordinate: its metres times this, whole
 constexpr std::size_t kTransformOrientation = 0x10; // a WorldTransform: its orientation after its position
+constexpr std::uintptr_t kEntityTransform = 0xB0;  // an entity: its transform component
+constexpr std::uintptr_t kWorldTransform = 0xE0;   // that component: where it is in the world (WorldTransform)
 constexpr std::size_t kValueSize = 64;             // an argument's room
 constexpr std::size_t kResultSize = 0x1000;        // a result's room: a larger type (its GetSize) is refused
 
@@ -1672,6 +1675,8 @@ static bool targetsNow(std::uintptr_t rtti, const TargetSearch& search, std::vec
         Target target;
         std::memcpy(&target.x, place.data(), 3 * sizeof(float));
         target.object = object;
+        if (const std::uintptr_t transform = word(object + kEntityTransform))
+            target.placeAt = transform + kWorldTransform;
         target.handle = entity;
         nameTarget(rtti, object, target);
         if (health) {
@@ -1689,6 +1694,16 @@ static bool targetsNow(std::uintptr_t rtti, const TargetSearch& search, std::vec
             return false;
         }
     return listed;
+}
+
+std::optional<std::array<float, 3>> placeKept(std::uintptr_t placeAt)
+{
+    const auto fixed = own_memory::readAs<std::array<std::int32_t, 3>>(placeAt);
+    if (!fixed)
+        return std::nullopt;
+    std::array<float, 3> place{};
+    std::ranges::transform(*fixed, place.begin(), [](std::int32_t axis) { return static_cast<float>(axis) / kFixedPointOne; });
+    return place;
 }
 
 bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::string& error)

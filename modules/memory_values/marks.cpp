@@ -109,12 +109,24 @@ void eachEntry(const Entries& list, Each each)
 
 using Point3 = std::array<float, kAxes>;
 
+// Where an entry's character's place is kept; none when a pointer leads nowhere.
+std::optional<std::uintptr_t> placeKept(std::uintptr_t entry)
+{
+    return xm::memory::follow(entry, g_manifest->characters->position, readPointer);
+}
+
+// The place kept there, in the game's axes; none when unread.
+std::optional<Point3> placeAt(std::uintptr_t address)
+{
+    Point3 place{};
+    return readBytes(address, place.data(), sizeof(place)) ? std::optional(place) : std::nullopt;
+}
+
 // An entry's character's place, in the game's axes; none when unread.
 std::optional<Point3> placeOf(std::uintptr_t entry)
 {
-    const auto at = xm::memory::follow(entry, g_manifest->characters->position, readPointer);
-    Point3 place{};
-    return at && readBytes(*at, place.data(), sizeof(place)) ? std::optional(place) : std::nullopt;
+    const auto at = placeKept(entry);
+    return at ? placeAt(*at) : std::nullopt;
 }
 
 // Where an entry's character's health lies; none without health lines or when unreachable.
@@ -729,6 +741,7 @@ bool points(std::size_t line, double range, int, std::vector<overlay::Point>& fo
         auto point = pointWithin(*place, eye, range, line, *character);
         if (!point)
             return;
+        point->placeAt = placeKept(entry).value_or(0);
         point->title = nameOf(*character);
         using Named = xm::memory::MarkLine::Named;
         if ((mark.named == Named::Named && point->title.empty()) || (mark.named == Named::Unnamed && !point->title.empty()))
@@ -907,6 +920,10 @@ void start(const PwHost* host, std::function<bool()> ready, std::function<std::v
         source.marks.push_back(overlay::mapMarkerMark());
     source.view = view;
     source.points = points;
+    source.placeNow = [](std::uintptr_t address) -> std::optional<overlay::Place> {
+        const auto place = placeAt(address);
+        return place ? std::optional(onPage(*place)) : std::nullopt;
+    };
     source.ready = std::move(ready);
     source.widest = [] { return g_manifest->camera && !g_fullWidth ? g_manifest->camera->widest : 0; };
     source.minimap = !g_manifest->worldMaps.empty();

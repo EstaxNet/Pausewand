@@ -6758,6 +6758,12 @@ static void cryManifest()
     const auto fields = xm::cry::markFields("1 2 3\tWolf\th\t0x12\t0.8 0.35");
     CHECK(fields[0] == "1 2 3" && fields[1] == "Wolf" && fields[2] == "h" && fields[3] == "0x12" && fields[4] == "0.8 0.35");
     CHECK(xm::cry::markFields("1 2 3\t\th")[2] == "h" && xm::cry::markFields("1 2 3\t\th")[4].empty());
+    CHECK(xm::cry::lastHex("userdata: 00000001A2B3C4D0") == 0x1A2B3C4D0 && xm::cry::lastHex("nil") == 0 && xm::cry::lastHex("") == 0);
+    // An entity's place in its world matrix, whichever members come before; none once it is elsewhere.
+    std::vector<float> members(20, 1.0f);
+    members[7] = 1000.5f, members[11] = 2000, members[15] = 30;
+    CHECK(xm::cry::placeAmong(members, {1000, 2000.4, 30}) == 7 && !xm::cry::placeAmong(members, {1000, 2002, 30}));
+    CHECK(!xm::cry::placeAmong(std::span(members).first(15), {1000, 2000, 30}) && !xm::cry::placeAmong({}, {0, 0, 0}));
     // Auto loot: what a line lists, then what it takes; it needs the catalog.
     const std::string bag = "carried return bag()\ncatalog return all()\ngive add()\nremove drop()\n";
     const std::string lies = "loot=ground +owned +quest types=Weapons,Odd_things grades=Poor,Fine combat=fights() full=heavy() load=held() limit=most() return lies({range}) / return take({items})\n";

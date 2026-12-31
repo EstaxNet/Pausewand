@@ -268,20 +268,6 @@ int holdTimers(const xm::cry::TimerHold& line, std::uint64_t owner)
     return matched;
 }
 
-// The last hexadecimal number of a text ("userdata: 05000000000005FE"), 0 when none.
-std::uint64_t lastHex(const std::string& text)
-{
-    constexpr const char* kDigits = "0123456789abcdefABCDEF";
-    const std::size_t end = text.find_last_of(kDigits);
-    if (end == std::string::npos)
-        return 0;
-    const std::size_t before = text.find_last_not_of(kDigits, end);
-    const std::size_t start = before == std::string::npos ? 0 : before + 1;
-    std::uint64_t value = 0;
-    std::from_chars(text.data() + start, text.data() + end + 1, value, 16);
-    return value;
-}
-
 void applyTimerHolds(const xm::cry::Manifest& manifest)
 {
     static std::vector<std::uint64_t> owners(manifest.timerHolds.size()); // each line's owner id, asked again after a load
@@ -302,7 +288,7 @@ void applyTimerHolds(const xm::cry::Manifest& manifest)
         if (!owners[i]) {
             std::string out;
             if (lua(line.whose, out))
-                owners[i] = lastHex(out);
+                owners[i] = xm::cry::lastHex(out);
             if (!owners[i]) {
                 sayChanged(said[i], std::format("{}: no owner from its whose Lua ({})", line.label, out));
                 continue;
@@ -1214,12 +1200,8 @@ std::uintptr_t entityClass(const std::string& name)
         "local e = System.SpawnEntity({{class = '{0}', name = '{1}', position = {{x = p.x, y = p.y, z = p.z - 500}}}})\n"
         "return e and tostring(e.__this) or ''", name, probe);
     std::uintptr_t found = 0;
-    if (lua(chunk, out) && out.find(": ") != std::string::npos) {
-        std::uintptr_t entity = 0;
-        const std::string hex = out.substr(out.find(": ") + 2, 16);
-        std::from_chars(hex.data(), hex.data() + hex.size(), entity, 16);
-        found = xm::cry::entityClassOf(entity);
-    }
+    if (lua(chunk, out))
+        found = xm::cry::entityClassOf(xm::cry::lastHex(out));
     if (!removeProbe(probe))
         g_strayProbes.push_back(probe);
     if (found)

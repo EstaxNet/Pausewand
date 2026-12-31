@@ -901,7 +901,31 @@ std::string eachAround(const Player& player, const MarkLine& mark, float range, 
     return "";
 }
 
+// A control object's transform is one of a block's, its matrix in the block's: what the engine's own GetWorldPosition
+// reads. It moves there at each frame, never far from what that call says (the block's other matrices, the drawing's,
+// are empty for some objects).
+constexpr std::uintptr_t kControlEntity = 0x08, kEntityTransform = 0x148; // from the object to its transform
+constexpr std::uintptr_t kTransformBlock = 0x20, kTransformIndex = 0x28;  // a transform: its block, its number in it
+constexpr std::uint32_t kIndexBits = 0xFFF;
+constexpr std::uintptr_t kBlockMatrices = 0x70;
+using Matrix = std::array<float, 12>; // three rows of four, the place at each one's end
+
+std::uintptr_t transformOf(Object control)
+{
+    const auto entity = own_memory::readPointer(control + kControlEntity);
+    return entity ? own_memory::readPointer(*entity + kEntityTransform).value_or(0) : 0;
+}
+
 } // namespace
+
+std::optional<Vec3> placeKept(std::uintptr_t placeAt)
+{
+    const auto block = own_memory::readPointer(placeAt + kTransformBlock);
+    const auto index = own_memory::readAs<std::uint32_t>(placeAt + kTransformIndex);
+    const auto matrices = block ? own_memory::readPointer(*block + kBlockMatrices) : std::nullopt;
+    const auto matrix = matrices && index ? own_memory::readAs<Matrix>(*matrices + (*index & kIndexBits) * sizeof(Matrix)) : std::nullopt;
+    return matrix ? std::optional(Vec3{(*matrix)[3], (*matrix)[7], (*matrix)[11]}) : std::nullopt;
+}
 
 bool readAround(const MarkLine& mark, float range, std::vector<Found>& found, std::string& why)
 {
@@ -910,7 +934,8 @@ bool readAround(const MarkLine& mark, float range, std::vector<Found>& found, st
             return eachAround(player, mark, range, [&](Object script, Object control, const char* presets) {
                 const auto health = healthOf(script, mark.health);
                 if (!health || health->now > 0) // the dead left out
-                    found.push_back({script, vector(g_functions.place, control), presets, health ? std::min(health->now / health->most, 1.0f) : -1});
+                    found.push_back({script, vector(g_functions.place, control), presets, health ? std::min(health->now / health->most, 1.0f) : -1,
+                                     transformOf(control)});
             });
         },
         why);

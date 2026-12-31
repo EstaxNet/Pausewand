@@ -735,6 +735,7 @@ bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Poi
         point.title = target.name;
         point.bar = target.health; // an enemy's health bar; -1 none
         point.posture = target.poise;
+        point.placeAt = target.placeAt;
         if (point.title.empty() && target.record) { // an item on the ground: named as the catalog names its record
             const std::lock_guard lock(g_catalogLock);
             if (const auto named = g_named.find(target.record); named != g_named.end())
@@ -797,6 +798,10 @@ void startOverlay(const PwHost* host)
         source.marks.push_back(overlay::markOfLine(mark.label, mark.icon));
     source.view = overlayView;
     source.points = overlayPoints;
+    source.placeNow = [](std::uintptr_t placeAt) -> std::optional<overlay::Place> {
+        const auto at = xm::red4::placeKept(placeAt);
+        return at ? std::optional(overlay::Place{(*at)[0], (*at)[1], (*at)[2]}) : std::nullopt;
+    };
     source.ready = overlayReady;
     source.hides = [] { return xm::red4::gamePaused(kCallWaitMs) || gameHides(); }; // its menus, its scenes: nothing over them
     source.minimap = g_manifest->worldMap.has_value();

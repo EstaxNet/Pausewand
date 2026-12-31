@@ -8,9 +8,11 @@
 
 #include "../common/module.hpp"
 #include "../common/overlay.hpp"
+#include "core/own_memory.hpp"
 #include "cry/script.hpp"
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <memory>
 #include <sstream>
@@ -19,6 +21,20 @@
 
 namespace cryoverlay {
 namespace {
+
+constexpr double kOverGround = 0.4; // metres: a mark above its thing's place
+
+using Matrix = std::array<float, 2 * xm::cry::kMatrixRow + 1>; // from the first float of a place to its last (placeAmong)
+
+// Where the entity a mark's id names (its __this) keeps its place; 0 when the id is no entity in memory.
+std::uintptr_t placeKept(const std::string& id, const overlay::Point& point)
+{
+    using Members = std::array<float, 0x100 / sizeof(float)>; // far enough: what every entity opens with
+    const std::uintptr_t entity = xm::cry::lastHex(id);
+    const auto members = xm::own_memory::couldPoint(entity) ? xm::own_memory::readAs<Members>(entity) : std::nullopt;
+    const auto at = members ? xm::cry::placeAmong(*members, {point.x, point.y, point.z}) : std::nullopt;
+    return at ? entity + *at * sizeof(float) : 0;
+}
 
 // A mark line's answer: one point per line, "x y z", then by tabs its title, its flags, its id and its bars.
 void parsePoints(const std::string& text, std::size_t line, std::vector<overlay::Point>& points)
@@ -33,6 +49,8 @@ void parsePoints(const std::string& text, std::size_t line, std::vector<overlay:
         point.line = line;
         point.title = title;
         point.id = id;
+        point.placeAt = placeKept(id, point);
+        point.z += kOverGround;
         for (float* const bar : {&point.bar, &point.posture})
             if (float share = 0; bars >> share)
                 *bar = std::clamp(share, 0.0f, 1.0f);
@@ -69,6 +87,12 @@ void start(const PwHost* host, const xm::cry::Manifest& manifest, Calls calls)
         std::copy(std::begin(view->up), std::end(view->up), seen.up);
         seen.fov = view->fov;
         return seen;
+    };
+    source.placeNow = [](std::uintptr_t placeAt) -> std::optional<overlay::Place> {
+        const auto at = xm::own_memory::readAs<Matrix>(placeAt);
+        if (!at)
+            return std::nullopt;
+        return overlay::Place{(*at)[0], (*at)[xm::cry::kMatrixRow], (*at)[2 * xm::cry::kMatrixRow] + kOverGround};
     };
     source.points = [&manifest, shared](std::size_t line, double range, int minimum, std::vector<overlay::Point>& points,
                                          std::string& error) {

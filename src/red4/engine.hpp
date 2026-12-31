@@ -136,6 +136,7 @@ struct Target {
     std::uint64_t record = 0;  // an item lying on the ground: its record's TweakDBID (named by the catalog); 0 otherwise
     float health = -1;         // its health, 0 to 1, when asked (TargetSearch::health); -1 when it has none
     float poise = -1;          // the same: what is left before it staggers
+    std::uintptr_t placeAt = 0; // where the game keeps its place, to be read again (placeKept)
 };
 // What to look for: the things a manifest line names within `range` metres of the character, seen or not; `health`: their
 // health and poise read too (a character's).
@@ -148,6 +149,8 @@ struct TargetSearch {
 // What `search` finds, at the game's next tick; false and `error` when the game did not answer, has no targeting
 // system, or none of the entities found has one of the getters asked.
 bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::string& error);
+// The place kept there now (Target::placeAt): a plain memory read, on any thread; none when unread.
+std::optional<std::array<float, 3>> placeKept(std::uintptr_t placeAt);
 
 // Runs these calls (as run) for each thing `search` finds, at the game's next tick, kEachThing the thing in them; what they
 // keep is each one's own, given back after it. One refused stops its thing's calls, not the others'. False, `out` saying the

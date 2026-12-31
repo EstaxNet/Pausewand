@@ -1327,6 +1327,12 @@ std::optional<GameCamera> gameCamera(const CameraLayout& layout)
     return GameCamera{{place[0], place[1], place[2], angles[0], angles[1], angles[2]}, fov};
 }
 
+std::optional<std::array<float, 3>> placeKept(std::uintptr_t placeAt)
+{
+    float xyz[3];
+    return xyzAt(placeAt, xyz) ? std::optional(std::to_array(xyz)) : std::nullopt;
+}
+
 std::optional<std::vector<Spot>> spots(std::string_view array)
 {
     std::lock_guard lock(g_lock);
@@ -1343,7 +1349,7 @@ std::optional<std::vector<Spot>> spots(std::string_view array)
         const std::uintptr_t transform = thing ? pointerAt(propertyAt(thing, kTransform)) : 0;
         float xyz[3];
         if (xyzAt(transform, xyz))
-            found.push_back({xyz[0], xyz[1], xyz[2], thing});
+            found.push_back({xyz[0], xyz[1], xyz[2], thing, transform});
     }
     return found;
 }
@@ -1457,7 +1463,7 @@ std::optional<std::vector<Spot>> stored(const StorageLayout& storage, const std:
         if (!xyzAt(transform, xyz) || std::hypot(xyz[0] - around.x, xyz[1] - around.y, xyz[2] - around.z) > around.range ||
             !meets(entity, condition, items))
             continue;
-        found.push_back({xyz[0], xyz[1], xyz[2], entity});
+        found.push_back({xyz[0], xyz[1], xyz[2], entity, transform});
     }
     return found;
 }
