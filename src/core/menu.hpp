@@ -62,7 +62,7 @@ struct Row {
     std::string label;
     std::variant<Toggle, Slider, Choice, Factor, Action, Link, Text, Info> kind;
     std::string description; // what it does, shown under the label and in its detail; may be empty
-    Shortcut shortcut = 0;   // switches or runs it with the menu closed (switches, actions, texts: kept again as they are)
+    Shortcut shortcut = 0;   // switches or runs it with the menu closed (switches, choices of two, actions, texts: kept again as they are)
     bool pinned = false;     // shown in the bar drawn over the game while the menu is closed
 };
 

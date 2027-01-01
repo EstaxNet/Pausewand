@@ -811,6 +811,23 @@ struct ManifestSet {
     bool inExe() const { return objectClass == kInExecutable; }
 };
 
+// hold pausewand <label> view=<slot> eyes=<bone>,<ahead>,<up> [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>]:
+// the world drawn from the character's eyes while on, in a game seen from behind them.
+struct ManifestEyes {
+    std::string label;
+    int slot = 0;                    // ULocalPlayer::GetViewPoint's, in the local player's virtual table
+    std::string bone;                // the head's, in the character's body
+    double ahead = 0, up = 0;        // cm from it to the eyes, along the look and across it
+    std::vector<std::string> hidden; // the body's parts the character does not see, with what hangs on them
+    // The character made to face where they look: a part of theirs, its function called as the view goes to the eyes, and the
+    // one given its answer back after. Empty: the game does it, or not at all.
+    struct Facing {
+        std::string part, take, giveBack;
+        std::vector<std::string> args; // the first one's
+    };
+    std::optional<Facing> facing;
+};
+
 // choice <label> <option> <class> <field> <value>: one option of a choice row, the set line its option gives while
 // chosen. The first option of a label is the game's own: nothing is set while it is chosen, and its lines say the values
 // the game has. The field may be a hex offset and a size ("0x418:i32", i8, i32 or i64), for a value the game keeps out
@@ -989,6 +1006,7 @@ struct Manifest : syntax::ManifestHeader {
     // default object is left alone: objects made from it would copy the degrees.
     //     fov CameraModeAsset Settings.ViewSettings.ViewAngle
     std::vector<ManifestSet> fovs;
+    std::optional<ManifestEyes> eyes; // at most one
     std::vector<ManifestLiteral> literals;
     std::vector<ManifestStop> stops;
     std::vector<ManifestDetect> detects;

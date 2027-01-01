@@ -362,8 +362,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             const auto row = isHold ? syntax::row(words, syntax::Pages::Player, {"near", "loot", "types", "grades", "combat", "full", "load", "limit", "view", "head", "eyes", "aim"}, {"owned", "quest"}, why)
                                     : syntax::row(words, syntax::Pages::Player, {}, {}, why);
             Line made;
-            if (!row || (isHold && !(row->options.contains("view") ? viewRead(*row, made) : lootRead(*row, pausewand, made))))
-                return said(isHold ? "hold [pausewand] <label> [view=<base>:<class>+<hex> head=<base>:<hex> [eyes=<base>,<hex>,...] [aim=<hex>]] <Lua>, or hold <label> near=<metres> loot=<ground|bodies|plants|chests> [+owned] [+quest] "
+            if (!row || (isHold && !(row->options.contains("view") ? pausewand && viewRead(*row, made) : lootRead(*row, pausewand, made))))
+                return said(isHold ? "hold [pausewand] <label> <Lua>, or hold pausewand <label> view=<base>:<class>+<hex> head=<base>:<hex> [eyes=<base>,<hex>,...] [aim=<hex>] <Lua>, or hold <label> near=<metres> loot=<ground|bodies|plants|chests> [+owned] [+quest] "
                                      "[types=<group>,...] [grades=<name>,...] [combat=<Lua>] [full=<Lua>] <Lua with {range}> / <Lua with {items}>"
                                    : key + " <label> <Lua>");
             rows->push_back({row->label, row->quoted, made.loot ? made.lua : row->payload, false, pausewand});

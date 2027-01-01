@@ -68,6 +68,14 @@ bool stepsBack(const Row& row)
     return std::holds_alternative<Slider>(row.kind) || std::holds_alternative<Choice>(row.kind) || std::holds_alternative<Factor>(row.kind);
 }
 
+// Whether a key may switch or run the row with the menu closed: a choice only when it is between two options.
+bool takesShortcut(const Row& row)
+{
+    const Choice* const choice = std::get_if<Choice>(&row.kind);
+    return std::holds_alternative<Toggle>(row.kind) || std::holds_alternative<Action>(row.kind) || std::holds_alternative<Text>(row.kind) ||
+           (choice && choice->options.size() == 2);
+}
+
 // The numbers a row takes when one is typed: whole ones only on a slider that steps by whole numbers (a level).
 struct Typed {
     float* value;
@@ -996,11 +1004,7 @@ void Menu::togglePin()
 }
 
 // K: waiting for the key that will switch or run the selected row, or keep its text again (available rows only).
-bool Menu::bindable(const Row& row) const
-{
-    return !insideFill() && !unavailable(row.label) &&
-           (std::holds_alternative<Toggle>(row.kind) || std::holds_alternative<Action>(row.kind) || std::holds_alternative<Text>(row.kind));
-}
+bool Menu::bindable(const Row& row) const { return !insideFill() && !unavailable(row.label) && takesShortcut(row); }
 
 void Menu::startBinding()
 {
@@ -1258,8 +1262,7 @@ int Menu::applyGridSettings(Page& page, const std::string& path, const std::unor
 int Menu::applyRowSettings(Row& row, const std::string& key, const std::unordered_map<std::string, std::string>& wanted)
 {
     int applied = 0;
-    if (const auto shortcut = wanted.find(key + std::string(kShortcutKey)); shortcut != wanted.end() &&
-        (std::holds_alternative<Toggle>(row.kind) || std::holds_alternative<Action>(row.kind) || std::holds_alternative<Text>(row.kind))) {
+    if (const auto shortcut = wanted.find(key + std::string(kShortcutKey)); shortcut != wanted.end() && takesShortcut(row)) {
         if (const Shortcut code = shortcutNamed(shortcut->second)) {
             row.shortcut = code;
             ++applied;
@@ -1630,6 +1633,9 @@ std::string Menu::runShortcut(Shortcut shortcut)
             if (Toggle* toggle = std::get_if<Toggle>(&row.kind)) {
                 *toggle->value = !*toggle->value;
                 done = std::format("{}: {}", tr(row.label.c_str()), tr(*toggle->value ? "ON" : "OFF"));
+            } else if (Choice* choice = std::get_if<Choice>(&row.kind)) { // of two options: the other one
+                *choice->index = *choice->index ? 0 : 1;
+                done = std::format("{}: {}", tr(row.label.c_str()), tr(choice->options[static_cast<std::size_t>(*choice->index)].c_str()));
             } else if (Action* action = std::get_if<Action>(&row.kind)) {
                 action->run();
                 done = tr(row.label.c_str());

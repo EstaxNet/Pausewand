@@ -500,6 +500,14 @@ static void shortcuts()
         CHECK(!named.play("{World>Game speed=x2}") && mode == 2 && !named.play("{World>Game speed=x0.5}") && mode == 0);
         CHECK(!named.play("{Player>Infinite Health=off}") && !namedGod && named.play("{World>Game speed=x9}") == '{');
         CHECK(named.play("{Player>Heal=on}") == '{' && namedHeals == 1);
+        // A choice of two takes a shortcut, which goes to the other option and back; one of three takes none.
+        int view = 0;
+        named.page("World").choice("View", &view, {"Third person", "First person"});
+        CHECK(!named.play("{World>Game speed}k") && !named.binding() && !named.play("{World>View}k") && named.binding());
+        CHECK(named.press(0x71).empty() && named.settings().contains("World/View#shortcut\tF2\n"));
+        named.toggleOpen();
+        CHECK(named.press(0x71) == "View: First person" && view == 1 && named.press(0x71) == "View: Third person" && view == 0);
+        named.toggleOpen();
     }
     menu.toggleOpen();
     CHECK(!menu.play("sk") && menu.binding());
@@ -1990,6 +1998,19 @@ static void manifestParsing()
     CHECK(!parseManifest("fov CameraModeAsset\n", error) && !parseManifest("fov A B C\n", error));
     CHECK(parseManifest("fov CameraMode 0x9D4\n", error) && !parseManifest("fov CameraMode 0x9D2\n", error) &&
           !parseManifest("fov CameraMode 0x10\n", error) && !parseManifest("fov CameraMode 0xZZ\n", error));
+
+    // The world seen from the character's eyes, on the menu's own page; written back the same.
+    const auto seen = parseManifest("hold pausewand \"First person\" view=60 eyes=head,12,-3.5 hide=\"Hair,Long Hair\" "
+                                    "facing=Movement,PushTurn,2,1,PopTurn\n", error);
+    CHECK(seen && seen->eyes && seen->eyes->label == "First person" && seen->eyes->slot == 60 && seen->eyes->bone == "head" &&
+          seen->eyes->ahead == 12 && seen->eyes->up == -3.5 && seen->eyes->hidden.size() == 2 && seen->eyes->hidden[1] == "Long Hair");
+    CHECK(seen && seen->eyes->facing && seen->eyes->facing->part == "Movement" && seen->eyes->facing->take == "PushTurn" &&
+          seen->eyes->facing->args.size() == 2 && seen->eyes->facing->giveBack == "PopTurn");
+    CHECK(seen && parseManifest(toText(*seen), error) && toText(*parseManifest(toText(*seen), error)) == toText(*seen));
+    for (const char* wrong : {"view=60", "eyes=head,12,8", "view=x eyes=head,12,8", "view=-1 eyes=head,12,8", "view=60 eyes=head,12",
+                              "view=60 eyes=head,120,8", "view=60 eyes=head,12,8 facing=Movement,Push", "view=60 eyes=head,12,8 hide=A,,B", "view=60 eyes=head,12,8 Extra", "view=60 eyes=head,12,8 near=2"})
+        CHECK(!parseManifest(std::string("hold pausewand \"First person\" ") + wrong + "\n", error) && error.starts_with("line 1:"));
+    CHECK(!parseManifest("hold pausewand A view=60 eyes=head,1,1\nhold pausewand B view=60 eyes=head,1,1\n", error));
 
     // Written then read back: the same manifest (what the discovery tool exports, the player module reads).
     Manifest written{{"My Game", "MyGame-Win64-Shipping.exe", "unreal5"}, 76};
@@ -4151,8 +4172,25 @@ static void red4Manifest()
     CHECK(!scenes && error.find("not kept") != std::string::npos); // each line keeps its own values
     const auto scene = red4Lines("inmenu A.Menu(1)\ninmenu from=3 A.Scene(1)\n");
     CHECK(scene && scene->inMenus.size() == 2 && scene->inMenus[1].calls == "A.Scene(1)" && scene->inMenus[1].from == 3.0);
-    CHECK(scene && scene->inMenus[0].hides(1) && scene->inMenus[0].hides(-1) && !scene->inMenus[0].hides(0) && // any but 0
-          scene->inMenus[1].hides(3) && scene->inMenus[1].hides(4) && !scene->inMenus[1].hides(2));
+    CHECK(scene && scene->inMenus[0].holds(1) && scene->inMenus[0].holds(-1) && !scene->inMenus[0].holds(0) && // any but 0
+          scene->inMenus[1].holds(3) && scene->inMenus[1].holds(4) && !scene->inMenus[1].holds(2));
+    // The view out of the character's eyes: its place, its three parts, each knowing $camera; beside it, how far and when not.
+    const std::string cameraLine = "freecamera $camera = player.Camera()\n", outside = "hold pausewand \"Third person\" view=3.8,0.4,-0.2 ";
+    const auto behind = red4Lines(cameraLine + outside + "$b = player.Part(Body); $b.swap($camera, $b) / A.Pose(1) / A.Back($camera)\n"
+                                  "choice pausewand Distance +view 1,0.7,2\ninmenu +view under=1 A.Empty(1)\ninmenu A.Menu(1)\n");
+    CHECK((behind && behind->view && behind->view->label == "Third person" && behind->view->view == std::array{3.8f, 0.4f, -0.2f} &&
+          behind->view->call == "$b = player.Part(Body); $b.swap($camera, $b)" && behind->view->again == "A.Pose(1)" && behind->view->off == "A.Back($camera)"));
+    CHECK((behind && behind->holds.empty() && behind->viewFactors && behind->viewFactors->options == std::vector{1.0f, 0.7f, 2.0f}));
+    CHECK(behind && behind->inMenus.size() == 2 && behind->inMenus[0].viewOnly && !behind->inMenus[1].viewOnly &&
+          behind->inMenus[0].holds(0) && !behind->inMenus[0].holds(1) && behind->inMenus[1].holds(1));
+    const std::string viewCalls = "A.Out(1) / A.Pose(1) / A.Back(1)\n";
+    CHECK(red4Lines(cameraLine + outside + viewCalls) && !red4Lines(outside + viewCalls) && error.contains("freecamera"));
+    for (const std::string& wrong : {outside + "A.Out(1) / A.Back(1)\n", outside + "A.Out($b) / A.Pose(1) / A.Back(1)\n", outside + viewCalls + outside + viewCalls,
+                                     "hold pausewand T view=3.8,0.4 " + viewCalls, "hold pausewand T view=0,0.4,-0.2 " + viewCalls, "hold pausewand T " + viewCalls,
+                                     "hold T view=3.8,0.4,-0.2 " + viewCalls, "hold pausewand T view=3,0,0 every=100 " + viewCalls,
+                                     std::string("choice pausewand D +view 1,2\n"), outside + viewCalls + "choice pausewand D 1,2\n",
+                                     std::string("inmenu +view A.Empty(1)\n"), std::string("inmenu from=1 under=2 A.Empty(1)\n")})
+        CHECK(!red4Lines(cameraLine + wrong));
     for (const char* wrong : {"inmenu from=x A.Scene(1)\n", "inmenu from=3\n", "inmenu from=inf A.Scene(1)\n", "inmenu\n"})
         CHECK(!red4Lines(wrong) && error.find("inmenu") != std::string::npos);
     CHECK(!red4Lines("inmenu Give(1,,2)\n") && error.find("empty argument") != std::string::npos);
@@ -6110,6 +6148,8 @@ static void tickQueue()
     });
     CHECK(queue.run([&] { ++done; }, 5s, error) && done == 1);
     CHECK(queue.run([&] { std::this_thread::sleep_for(100ms), ++done; }, 20ms, error) && done == 2); // started: waited out
+    bool within = false; // a job given from a job: done at once, in the same tick
+    CHECK(queue.run([&] { within = queue.run([&] { ++done; }, 0ms, error) && done == 3; --done; }, 5s, error) && within);
     stop = true;
     game.join();
     CHECK(!queue.run([&] { ++done; }, 1ms, error) && done == 2);
@@ -7009,23 +7049,23 @@ static void cryManifest()
     };
     const auto outside = cryLines(viewBases + "hold pausewand \"Outside\" view=Built:CEye+1C head=Head:2D0 return behind({x}, {y}, {z})\n");
     CHECK(outside && outside->holds.size() == 1 && outside->holds[0].pausewand && outside->holds[0].lua == "return behind({x}, {y}, {z})");
-    const auto bare = viewOf("hold Outside view=Built:CEye+1C head=Head:2D0 return b()\n");
+    const auto bare = viewOf("hold pausewand Outside view=Built:CEye+1C head=Head:2D0 return b()\n");
     CHECK(bare && bare->built == "Built" && bare->camera.name == "CEye" && bare->camera.offset == 0x1C && bare->headShown == "Head" &&
           bare->headHidden == 0x2D0 && !bare->eyes && !bare->aiming);
-    const auto games = viewOf(gamesBase + "hold Outside view=Built:CEye+1C head=Head:2D0 eyes=Games,30,4C aim=7B0 return b()\n");
+    const auto games = viewOf(gamesBase + "hold pausewand Outside view=Built:CEye+1C head=Head:2D0 eyes=Games,30,4C aim=7B0 return b()\n");
     CHECK(games && games->eyes && games->eyes->base == "Games" && (games->eyes->hops == std::vector<std::uint32_t>{0x30, 0x4C}) && games->aiming == 0x7B0u);
-    const auto aims = viewOf("hold Outside view=Built:CEye+1C head=Head:2D0 aim=7B0 return b()\n");
+    const auto aims = viewOf("hold pausewand Outside view=Built:CEye+1C head=Head:2D0 aim=7B0 return b()\n");
     CHECK(aims && !aims->eyes && aims->aiming == 0x7B0u);
-    for (const char* line : {"hold Outside view=Built:CEye+1C return b()\n", "hold Outside view=Built:CEye+1C aim=7B0 return b()\n",
-                             "hold Outside view=Built:CEye+1C head=Head:2D0 aim=zz return b()\n", "hold Outside view=Built:CEye head=Head:2D0 return b()\n",
-                             "hold Outside view=CEye+1C head=Head:2D0 return b()\n", "hold Outside view=Built:CEye+1C head=Head:zz return b()\n",
-                             "hold Outside view=Built:CEye+1C head=Head:2D0 +owned return b()\n", "hold Outside view=Built:CEye+1C head=Head:2D0 near=3 return b()\n",
-                             "hold Outside view=Built:CEye+1C head=Head:2D0 eyes=Games,zz return b()\n",
-                             "hold Outside view=Built:CEye+1C head=Head:2D0 eyes=+4C return b()\n"})
+    for (const char* line : {"hold Outside view=Built:CEye+1C head=Head:2D0 return b()\n", "hold pausewand Outside view=Built:CEye+1C return b()\n", "hold pausewand Outside view=Built:CEye+1C aim=7B0 return b()\n",
+                             "hold pausewand Outside view=Built:CEye+1C head=Head:2D0 aim=zz return b()\n", "hold pausewand Outside view=Built:CEye head=Head:2D0 return b()\n",
+                             "hold pausewand Outside view=CEye+1C head=Head:2D0 return b()\n", "hold pausewand Outside view=Built:CEye+1C head=Head:zz return b()\n",
+                             "hold pausewand Outside view=Built:CEye+1C head=Head:2D0 +owned return b()\n", "hold pausewand Outside view=Built:CEye+1C head=Head:2D0 near=3 return b()\n",
+                             "hold pausewand Outside view=Built:CEye+1C head=Head:2D0 eyes=Games,zz return b()\n",
+                             "hold pausewand Outside view=Built:CEye+1C head=Head:2D0 eyes=+4C return b()\n"})
         CHECK(!cryLines(viewBases + line) && error.find("view=<base>:<class>+<hex>") != std::string::npos);
-    CHECK(!cryLines("hold Outside view=Built:CEye+1C head=Head:2D0 return b()\n") && error.find("no base line named Built") != std::string::npos);
-    CHECK(!cryLines(viewBases + "hold Outside view=Built:CEye+1C head=Head:2D0 eyes=Gone,4C return b()\n") && error.find("no base line named Gone") != std::string::npos);
-    CHECK(!cryLines(viewBases + "hold A view=Built:CEye+1C head=Head:2D0 return b()\nhold B view=Built:CEye+1C head=Head:2D0 return b()\n") &&
+    CHECK(!cryLines("hold pausewand Outside view=Built:CEye+1C head=Head:2D0 return b()\n") && error.find("no base line named Built") != std::string::npos);
+    CHECK(!cryLines(viewBases + "hold pausewand Outside view=Built:CEye+1C head=Head:2D0 eyes=Gone,4C return b()\n") && error.find("no base line named Gone") != std::string::npos);
+    CHECK(!cryLines(viewBases + "hold pausewand A view=Built:CEye+1C head=Head:2D0 return b()\nhold pausewand B view=Built:CEye+1C head=Head:2D0 return b()\n") &&
           error.find("one hold line with view=") != std::string::npos);
     const auto pageChoice = cryLines("choice pausewand Far factors=1,2 +lua far({factor})\nchoice Near factors=1,2 +lua near({factor})\n");
     CHECK(pageChoice && pageChoice->paramMultipliers.size() == 2 && pageChoice->paramMultipliers[0].pausewand &&
@@ -7485,6 +7525,7 @@ void thirdPerson()
     CHECK(late[1] < -0.2f && late[1] >= -view::kMostBehind - 0.001f && near(late[0], 0));
     CHECK(near(view::column(view::moved(eyes, out, late), view::kPlace)[1], 16 + late[1]));
     CHECK(view::column(view::moved(eyes, {}, late), view::kPlace)[1] == 20);
+    CHECK(view::freeShare({}, 4) == 1 && near(view::freeShare(2.2f, 4), 0.5f) && view::freeShare(0.1f, 4) == 0 && view::freeShare(5.0f, 4) == 1);
     for (int frame = 0; frame < 100; ++frame)
         late = view::trailed(late, {}, 0.01f);
     CHECK(near(late[1], 0));

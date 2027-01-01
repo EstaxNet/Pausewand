@@ -24,6 +24,9 @@ inline constexpr float kMostBehind = 0.3f;  // metres it may be late by: no furt
 inline constexpr float kSoftFrom = 1;       // metres from the eyes: closer, less and less late, not at all at the eyes
 inline constexpr float kAtTheEyes = 0.01f;  // metres: closer, the view is the game's own again
 inline constexpr float kOutOfHead = 0.35f;  // metres: closer, the head would fill the view
+inline constexpr float kFromWall = 0.2f;    // metres kept between the view and a wall behind it
+inline constexpr float kNoRoom = 0.5f, kRoomAgain = 1; // metres: less room, the view goes back to the eyes; out again from there
+inline constexpr float kAside = 0.2f, kAbove = 0.15f;  // metres from the view's centre to the corners a wall must not reach
 inline constexpr float kFarAhead = 1000;    // metres: no turn to see there
 inline constexpr float kCut = 2;            // metres between two frames: the view went elsewhere (a scene, a load)
 inline constexpr float kFastest = 20;       // metres a second: faster than a gallop, which goes past kCut in one long frame
@@ -56,6 +59,12 @@ inline Offset eased(const Offset& now, const Offset& wanted, float seconds)
     const float time = wanted.length() < now.length() ? kPullIn : kLetOut;
     return {toward(now.back, wanted.back, time), toward(now.right, wanted.right, time), toward(now.up, wanted.up, time),
             1 / toward(1 / now.ahead, 1 / wanted.ahead, kTurn)}; // the angle goes as the inverse of the distance
+}
+
+// How much of the way to a place `length` metres off is free, 0 to 1, a wall met after `reached` metres (none: no wall).
+inline float freeShare(std::optional<float> reached, float length)
+{
+    return reached ? std::clamp((*reached - kFromWall) / length, 0.0f, 1.0f) : 1.0f;
 }
 
 // A view's matrix, row by row: its right, ahead and up axes in columns, then its place.

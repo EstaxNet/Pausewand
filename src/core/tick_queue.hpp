@@ -14,6 +14,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 
 namespace xm {
 
@@ -23,7 +24,8 @@ public:
     void ticked();
 
     // Another thread: `job` run at the next tick; false when no tick took it within `timeout` (then it never runs: it
-    // refers to the caller's stack). Once started, it is waited out.
+    // refers to the caller's stack). Once started, it is waited out. Inside a job (the game's thread): run at once, so that
+    // one tick answers all that a job asks.
     bool run(std::function<void()> job, std::chrono::milliseconds timeout, std::string& error);
 
     // Whether the game ticked in the last two seconds (kStall), and how many times it stopped that long: a load.
@@ -38,6 +40,7 @@ private:
     std::uint64_t ticks_ = 0; // none: the game is not running yet
     std::chrono::steady_clock::time_point last_;
     std::atomic<unsigned> stalls_{0};
+    std::atomic<std::thread::id> working_{}; // the thread running the jobs, while it does
 };
 
 } // namespace xm

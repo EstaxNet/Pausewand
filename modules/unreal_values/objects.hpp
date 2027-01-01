@@ -259,9 +259,11 @@ std::optional<xm::unreal::Attachment> attachmentOf(const xm::unreal::Reader& ue,
 // success, else what failed. The holder's thread.
 std::string callFilled(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function,
                        const std::vector<std::string>& args, std::vector<std::uint8_t>& params);
-// The same without arguments, for a function whose answer is not read.
+// What `function` answered, its bytes, from its parameters after the call; empty when it answers nothing.
+std::vector<std::uint8_t> returned(const xm::unreal::Reader& ue, std::uintptr_t function, const std::vector<std::uint8_t>& params);
+// callFilled without arguments, for a function whose answer is not read.
 std::string callBare(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function);
-// The same once per list of `argLists`, all in one pass of the game thread (one call each would wait for it each: seconds
+// callFilled once per list of `argLists`, all in one pass of the game thread (one call each would wait for it each: seconds
 // for a table); an exception stops the rest. `blocks`: each call's parameters after it.
 std::string callForEach(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::uintptr_t function,
                         const std::vector<std::vector<std::string>>& argLists, std::vector<std::vector<std::uint8_t>>& blocks);

@@ -20,14 +20,20 @@ void TickQueue::ticked()
         ++ticks_;
         work.swap(work_);
     }
+    working_ = std::this_thread::get_id();
     for (auto& job : work)
         job();
+    working_ = std::thread::id{};
     if (!work.empty())
         done_.notify_all();
 }
 
 bool TickQueue::run(std::function<void()> job, std::chrono::milliseconds timeout, std::string& error)
 {
+    if (working_.load() == std::this_thread::get_id()) {
+        job();
+        return true;
+    }
     enum class State { queued, running, done, cancelled };
     auto state = std::make_shared<State>(State::queued); // under lock_
     std::unique_lock guard(lock_);

@@ -38,6 +38,7 @@
 #include "../common/pictures.hpp"
 #include "../common/positions.hpp"
 #include "../common/page_rows.hpp"
+#include "../common/view_row.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -500,6 +501,10 @@ void addPlayerPage(const PwHost* host)
         const xm::cry::Line& hold = manifest.holds[i];
         if (hold.loot) // the Auto loot page's
             continue;
+        if (hold.view) {
+            xm::modules::addViewRow(host, hold.label, xm::modules::View::FirstPerson);
+            continue;
+        }
         // In English: the menu translates the phrase when it knows it, and keeps the player's choice under this name.
         const std::string text = hold.whole ? hold.label : "Infinite " + hold.label;
         PwPage* const where = hold.pausewand ? xm::modules::menuPage(host) : page;
@@ -1781,7 +1786,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         xm::modules::fov::addRow(host);
     if (const auto view = std::ranges::find_if(g_manifest->holds, [](const xm::cry::Line& hold) { return hold.view.has_value(); });
         view != g_manifest->holds.end()) // from the save's first moments: nothing is drawn; the free camera has the view to itself
-        thirdperson::start(*g_manifest, *view, &g_holding[static_cast<std::size_t>(view - g_manifest->holds.begin())],
+        thirdperson::start(*g_manifest, *view,
                            {lua, [] { return g_ready.load() && g_defined.load() && !std::atomic_ref(g_freeCamera).load(); }});
     // The overlay waits for the loading's end: a first drawing before it leaves the menu invisible in one game.
     cryoverlay::start(host, *g_manifest, {lua, [] { return g_playing.load() && g_defined.load(); }, worldmap::pointsLeft,

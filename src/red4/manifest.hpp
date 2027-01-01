@@ -26,6 +26,9 @@
 //     set        the kit's own <object>.set(<property>, <value>): a property of the object written (its class's or a
 //                parent's, a script's private one too, by its registry name: no m_), when it holds a plain value
 //                (Bool, number, CName, enum)
+//     swap       the kit's own <object>.swap($held, $other): the weak handle the object holds on $held, wherever it is
+//                in it, made one on $other (a component that measures its distance to the camera made to measure it to
+//                the body); swapped already: nothing done
 //     arguments  read by their parameter's type: Bool (true, false), the integers, Float, CName and String (quoted or
 //                not), TweakDBID (a record's name, "Items.money"), gameItemID (a record's name: a stackable item), an enum's value by its name or number, any
 //                other type a whole number;
@@ -58,6 +61,12 @@
 //                                            choices let through of what those things hold ($each); near= the distance at
 //                                            first; owned= the getter true when taking is stealing; as many lines as there
 //                                            are places to take from, all of one label
+//     hold pausewand <label> view=<back>,<right>,<up> <calls> / <calls> / <calls>   on the menu's own page: while on, the
+//                                            view goes out of the character's eyes, that far from them in metres along
+//                                            its look, closer in front of a wall; the first calls run as it goes out,
+//                                            the second again and again while it is out, the third as it is back. The
+//                                            freecamera line's $camera, which it moves, is kept for them
+//     choice pausewand <label> +view <factors>   beside it: how far back, times the factor chosen ("1,0.7,1.5")
 //     choice [world] <label> <options> <on calls> / <off calls>   a choice on the Player page, or the World page, among
 //                                            factors ("1,1.5,2,3": shown ×1, ×1.5..., the first 1) or amounts added
 //                                            ("+0,50,100": shown +0, +50..., the first 0). The first is the game's own:
@@ -79,9 +88,11 @@
 //                                            read once a second ("$d = ...; $d.GetDevPoints(Attribute)")
 //     title <calls>                          true (not 0) while the game shows its title screen: Pausewand's logo
 //                                            shown there, the menu and its shortcuts waiting for a game
-//     inmenu [from=<n>] <calls>              true (not 0, or from= up) while one of the game's menus shows over play
-//                                            (its stash, its inventory) or a scene plays: the overlay hidden, as in its
-//                                            pauses; as many lines as there are such questions
+//     inmenu [+view] [from=<n>|under=<n>] <calls>   true (not 0, from= up, or below under=) while one of the game's menus
+//                                            shows over play (its stash, its inventory) or a scene plays: the overlay
+//                                            hidden, as in its pauses, and a view= hold's view back in the character's
+//                                            eyes; +view: the view only (a weapon out, a vehicle); as many lines as
+//                                            there are such questions
 //     speed <calls>                          the World page's Game speed, {speed} the factor chosen (0.25 to 4)
 //     position <calls>                       where the character stands: the last call's result, x, y and z floats
 //                                            first ("player.GetWorldPosition()")
@@ -200,6 +211,8 @@ struct Line {
     std::optional<std::size_t> source; // a hold's loot= (loot::kSources): a line of the Auto loot page, not a switch
     std::string owned;  // with loot=: the Bool getter true when taking from the thing is stealing; "" never
     std::string quest;  // with loot=: the Bool getter true when the thing holds a quest's item; "" never
+    std::optional<std::array<float, 3>> view; // a hold's view=: where the view goes, in metres back, right and up; its call: as it goes
+    std::string again;  // with view=: its calls run again and again while the view is out (its off ones: as it is back)
     float within = 0;   // a hold's near=, in metres: its calls run for each of `things` within it, kEachThing the thing; 0 none
     Things things;
 };
@@ -257,11 +270,13 @@ struct Manifest : syntax::ManifestHeader {
     std::optional<WorldMap> worldMap; // the worldmap line and its map mesh and map blocks lines
     std::optional<MapPins> mapPins;   // the map pins line and its map pin lines
     std::string title;  // the title line's calls
-    // The inmenu lines: nothing is drawn over the game while the calls' last value is `from` or more; any but 0 without it.
+    // The inmenu lines: nothing is drawn over the game, and its view is its own, while the calls' last value is `from` or
+    // more, or below `under`; any but 0 without them.
     struct InMenu {
         std::string calls;
-        std::optional<double> from;
-        bool hides(double value) const { return from ? value >= *from : value != 0; }
+        std::optional<double> from, under;
+        bool viewOnly = false; // +view: the overlay stays
+        bool holds(double value) const { return from ? value >= *from : under ? value < *under : value != 0; }
     };
     std::vector<InMenu> inMenus;
     std::string addresses, gold, speed, position, teleport,
@@ -271,6 +286,7 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<Line> toggles, worldToggles;
     std::vector<Line> choices, worldChoices; // call: the on calls, {factor}, {bonus} or {amount} in them
     std::vector<Line> holds, worldHolds; // call: the calls run while on
+    std::optional<Line> view, viewFactors; // the hold with view= and the choice with +view: the menu's own page's
     std::vector<Line> shows;             // call: the calls whose last result is shown
     std::vector<Line> summonRows;        // the Summon page's own tiles (summon lines)
     std::vector<MarkLine> marks;         // the Overlay page's switches

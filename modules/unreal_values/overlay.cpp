@@ -6,6 +6,7 @@
 
 #include "overlay.hpp"
 
+#include "first_person.hpp"
 #include "objects.hpp"
 #include "../common/module.hpp"
 #include "../common/overlay.hpp"
@@ -972,12 +973,14 @@ std::optional<overlay::View> viewNow(std::string& error)
         const std::lock_guard lock(g_lock);
         camera = g_camera;
     }
-    const auto eye = camera.pov ? readEye(camera) : std::nullopt;
+    auto eye = camera.pov ? readEye(camera) : std::nullopt;
     if (!eye) {
         error = "the game's camera could not be read";
         return std::nullopt;
     }
-    const auto& view = eye->view;
+    auto& view = eye->view;
+    if (const auto eyes = firstperson::eyes()) // what is drawn is seen from there, turned the same
+        std::ranges::copy(*eyes, view.begin());
     const double pitch = view[3] * kRadiansPerDegree, yaw = view[4] * kRadiansPerDegree;
     const double cp = std::cos(pitch), sp = std::sin(pitch), cw = std::cos(yaw), sw = std::sin(yaw);
     RECT screen{};

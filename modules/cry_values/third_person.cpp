@@ -7,6 +7,7 @@
 #include "../common/found_bases.hpp"
 #include "../common/module.hpp"
 #include "../common/third_person.hpp"
+#include "../common/view_row.hpp"
 #include "core/detour.hpp"
 #include "core/executable.hpp"
 #include "core/own_memory.hpp"
@@ -183,7 +184,7 @@ bool ownView()
     return at && xm::own_memory::readAs<std::uint32_t>(*at).value_or(0) != 0;
 }
 
-void drive(const xm::cry::Manifest& manifest, const std::string& lua, const bool* on, const Calls& calls)
+void drive(const xm::cry::Manifest& manifest, const std::string& lua, const Calls& calls)
 {
     while (!xm::cry::ready())
         std::this_thread::sleep_for(kIdle);
@@ -193,7 +194,7 @@ void drive(const xm::cry::Manifest& manifest, const std::string& lua, const bool
         say("third person: " + g_line->eyes->base + " is not in this game's code (a game update?): its eyes= never holds");
     std::string lastError;
     for (;;) {
-        if (!std::atomic_ref(*const_cast<bool*>(on)).load() || !calls.ready()) {
+        if (!xm::modules::otherViewWanted() || !calls.ready()) {
             {
                 const std::lock_guard lock(g_lock);
                 g_wanted.reset(); // the last answer's time kept: a load's must go old
@@ -219,10 +220,10 @@ void drive(const xm::cry::Manifest& manifest, const std::string& lua, const bool
 
 } // namespace
 
-void start(const xm::cry::Manifest& manifest, const xm::cry::Line& line, const bool* on, Calls calls)
+void start(const xm::cry::Manifest& manifest, const xm::cry::Line& line, Calls calls)
 {
     g_line = &*line.view;
-    std::thread([&manifest, &line, on, calls = std::move(calls)] { drive(manifest, line.lua, on, calls); }).detach();
+    std::thread([&manifest, &line, calls = std::move(calls)] { drive(manifest, line.lua, calls); }).detach();
 }
 
 std::optional<std::array<double, 3>> eyes()

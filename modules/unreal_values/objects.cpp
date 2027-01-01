@@ -396,7 +396,8 @@ std::pair<std::uintptr_t, std::uintptr_t> library(const xm::unreal::Reader& ue, 
 
 constexpr const char* kTextLibrary = "KismetTextLibrary";
 
-// The return value of a call made with `params`, or empty.
+} // namespace
+
 std::vector<std::uint8_t> returned(const xm::unreal::Reader& ue, std::uintptr_t function, const std::vector<std::uint8_t>& params)
 {
     for (const auto& p : ue.fields(function))
@@ -404,6 +405,8 @@ std::vector<std::uint8_t> returned(const xm::unreal::Reader& ue, std::uintptr_t 
             return {params.begin() + p.offset, params.begin() + p.offset + p.size};
     return {};
 }
+
+namespace {
 
 // A library function called with one argument, its bytes copied from `argument`: what it returns, or empty if the call
 // failed.

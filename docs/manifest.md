@@ -755,6 +755,33 @@ fov ThirdPersonCameraMode 0x9D4
 
 Needs Pausewand 0.2.2 (`requires 0.2.2`).
 
+## First person in a game seen from behind
+
+```
+hold pausewand <label> view=<slot> eyes=<bone>,<cm ahead>,<cm up> [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>]
+```
+
+A choice on the Pausewand page between third person, the game's own and the first shown, and first person: the world drawn from
+the character's eyes. Once in a manifest. The engine asks the local player for the point
+of view just before each picture (`ULocalPlayer::GetViewPoint`, a virtual function): `view` is its slot in the vtable, 400 at
+most, to read in the executable (it changes with the engine's version). Only the place drawn from is changed: the camera,
+the aim and the rest of the game still work from behind the character, and the overlay follows the view drawn.
+
+`eyes` names the bone of the character's `Mesh` to look from, then how far ahead along the look and how far up, 50 cm at most
+each way. The bone's own swing is softened. The view is the game's again whenever it looks at something else than the
+character (a dialogue, a cutscene, a free camera).
+
+`hide` names components of the character (a head of its own, a helmet), hidden from the player's view with everything hung
+on them, their shadow kept; shown again in third person.
+
+`facing` is for a character who turns to where they walk rather than to where the player looks: a part of theirs (a path
+from the character), the function called on it as the view goes to the eyes with its arguments, and the one called with what
+the first answered as the view goes back.
+
+```
+hold pausewand "View" view=60 eyes=head,12,8 hide="Long Hair,Helmet" facing=Movement,PushTurn,2,1,PopTurn
+```
+
 ## Changing a constant a blueprint passes
 
 ```

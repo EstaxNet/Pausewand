@@ -17,6 +17,7 @@
 #include "../common/factor_choice.hpp"
 #include "tables.hpp"
 #include "weights.hpp"
+#include "first_person.hpp"
 #include "fov.hpp"
 #include "literals.hpp"
 #include "stops.hpp"
@@ -1071,6 +1072,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                      manifest->moveKeysByPlace, manifest->moveKeysTyped);
         xm::modules::giveSections(host, host->page(host->root, "World"), manifest->sections);
         addPictureRows(host, manifest->fovs);
+        if (manifest->eyes)
+            firstperson::start(host, *g_holder, *manifest->eyes);
         sets::start(*g_holder); // the manifest's set lines and the picture's
         if (manifest->pinSpeed)
             g_holder->pinSpeed();

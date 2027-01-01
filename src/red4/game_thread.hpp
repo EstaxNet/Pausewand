@@ -17,7 +17,7 @@ namespace xm::red4 {
 std::string hookTick(std::uintptr_t onTick);
 
 // `job` run on the game's thread at its next tick; false when no tick took it within `timeout` (then it never runs: it
-// refers to the caller's stack). Once started, it is waited out.
+// refers to the caller's stack). Once started, it is waited out. Inside such a job: run at once.
 bool onGameThread(std::function<void()> job, std::chrono::milliseconds timeout, std::string& error);
 
 } // namespace xm::red4

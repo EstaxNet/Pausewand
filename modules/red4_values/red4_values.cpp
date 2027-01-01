@@ -6,6 +6,7 @@
 
 #include "core/game_window.hpp"
 #include "core/i18n.hpp"
+#include "third_person.hpp"
 #include "world_map.hpp"
 #include "red4/bindings.hpp"
 #include "red4/engine.hpp"
@@ -34,6 +35,7 @@
 #include "../common/pictures.hpp"
 #include "../common/positions.hpp"
 #include "../common/page_rows.hpp"
+#include "../common/view_row.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -704,6 +706,7 @@ std::optional<overlay::View> overlayView(std::string& error)
         view.up[i] = camera.up[i];
     }
     view.fov = camera.fov * xm::modules::freecam::kRadiansPerDegree;
+    view.here = thirdperson::eyes(); // distances, the radar: the character's, not the view's behind them
     return view;
 }
 
@@ -712,7 +715,10 @@ bool pinPoints(std::size_t line, double range, std::vector<overlay::Point>& poin
 {
     xm::red4::Camera camera;
     const std::size_t before = points.size();
-    if (!xm::red4::readCamera(camera, error) || !worldmap::pointsLeft({camera.place[0], camera.place[1], camera.place[2]}, range, points, error))
+    if (!xm::red4::readCamera(camera, error))
+        return false;
+    const auto here = thirdperson::eyes().value_or(std::array<double, 3>{camera.place[0], camera.place[1], camera.place[2]});
+    if (!worldmap::pointsLeft({here[0], here[1], here[2]}, range, points, error))
         return false;
     for (std::size_t i = before; i < points.size(); ++i) {
         points[i].line = line;
@@ -777,16 +783,25 @@ std::optional<double> askNumber(const std::string& lineCalls, std::string_view l
     return std::nullopt;
 }
 
-// The inmenu lines' calls: true while one of the game's menus shows over play, or a scene plays (none: never).
-bool gameHides()
+// The inmenu lines' calls: true while one of the game's menus shows over play, or a scene plays (none: never); with
+// `view`, those of the view alone too. `lastErrors`: the caller's thread's, one a line.
+bool gameAsks(bool view, std::vector<std::string>& lastErrors)
 {
-    static std::vector<std::string> lastErrors(g_manifest->inMenus.size()); // the overlay's thread only
+    lastErrors.resize(g_manifest->inMenus.size());
     for (std::size_t i = 0; i < lastErrors.size(); ++i) {
         const auto& line = g_manifest->inMenus[i];
-        if (const auto said = askNumber(line.calls, "inmenu", lastErrors[i]); said && line.hides(*said))
+        if (line.viewOnly && !view)
+            continue;
+        if (const auto said = askNumber(line.calls, "inmenu", lastErrors[i]); said && line.holds(*said))
             return true;
     }
     return false;
+}
+
+bool gameHides()
+{
+    static std::vector<std::string> lastErrors; // the overlay's thread only
+    return gameAsks(false, lastErrors);
 }
 
 void startOverlay(const PwHost* host)
@@ -1874,6 +1889,25 @@ void addAmount(const PwHost* host, PwPage* page, const xm::red4::Line& line, con
     });
 }
 
+// The view out of the character's eyes: the hold with view= and its choice, on the menu's own page.
+void addThirdPerson(const PwHost* host)
+{
+    static xm::modules::FactorChoice factor;
+    xm::modules::addViewRow(host, g_manifest->view->label, xm::modules::View::FirstPerson);
+    if (const auto& choice = g_manifest->viewFactors) {
+        PwPage* const page = xm::modules::menuPage(host);
+        factor.add(host, page, choice->label, choice->options);
+        host->describe(page, describedOr(choice->label, kThroughFunctions));
+    }
+    thirdperson::start(*g_manifest, factor,
+                       {.ready = overlayReady,
+                        .ownView = [] {
+                            static std::vector<std::string> lastErrors; // the game's thread only
+                            return gameAsks(true, lastErrors);
+                        },
+                        .cameraTaken = [] { return g_cameraActive.load(); }});
+}
+
 void addPages(const PwHost* host)
 {
     const xm::red4::Manifest& manifest = *g_manifest;
@@ -1930,6 +1964,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     const std::filesystem::path exe = xm::modules::executablePath();
     xm::modules::sayIfUpdated(host, exe, g_manifest->build);
     addPages(host);
+    if (g_manifest->view)
+        addThirdPerson(host);
     xm::modules::addStartPatches(host, g_manifest->startPatches); // before the worker: it first reads the address file
     startOverlay(host);
     if (!g_manifest->position.empty()) // a tab of its own, below the Overlay's

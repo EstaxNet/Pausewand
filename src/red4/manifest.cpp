@@ -61,6 +61,7 @@ constexpr std::string_view kItem = "item", kCount = "count"; // {item}, {count}:
 constexpr std::string_view kNear = "near"; // an option of a hold: its calls for each thing that close to the character
 constexpr std::string_view kItems = "items"; // a button's option: its calls run for each record of that group, {key} each one's
 constexpr std::string_view kKey = "key";
+constexpr std::string_view kView = "view"; // a hold's option, a choice's and an inmenu line's flag: the view out of the character's eyes
 constexpr std::string_view kPlace = "place"; // a button's flag: its last call gives where the character goes
 
 // The Player page's list or the World page's, by the row's page.
@@ -374,6 +375,64 @@ std::string choiceName(const Line& choice, float value)
     return choice.amounts ? std::format("{}{}", kAmounts, value) : syntax::factorName(value);
 }
 
+// The menu's own page's choice of how far the view goes, once; false, `why` maybe saying more, when it is not one.
+static bool viewFactorsRead(std::string_view words, Manifest& manifest, std::string& why)
+{
+    const auto row = syntax::row(words, syntax::Pages::Player, {}, {kView}, why);
+    const auto factors = row && !row->flags.empty() ? syntax::factors(row->payload) : std::nullopt;
+    if (!factors || manifest.viewFactors)
+        return false;
+    manifest.viewFactors = Line{.label = row->label, .options = *factors};
+    return true;
+}
+
+// The menu's own page's hold taking the view out of the character's eyes, once; false, `why` maybe saying more, when it is
+// not one.
+static bool viewRead(std::string_view words, Manifest& manifest, std::string& why)
+{
+    const auto row = syntax::row(words, syntax::Pages::Player, {kView}, {}, why);
+    std::vector<double> place;
+    if (!row || manifest.view || !numbersOf({.options = row->options}, std::string(kView), 3, place) || place[0] <= 0)
+        return false;
+    Line line{.label = row->label};
+    line.view = {static_cast<float>(place[0]), static_cast<float>(place[1]), static_cast<float>(place[2])};
+    const auto [out, after] = onOff(row->payload);
+    const auto [again, back] = onOff(after);
+    for (const auto& [text, into] : {std::pair{out, &line.call}, std::pair{again, &line.again}, std::pair{back, &line.off}}) {
+        std::set<std::string> known{"$camera"};
+        if (!callsRead(text, why, known))
+            return false;
+        *into = text;
+    }
+    manifest.view = std::move(line);
+    return true;
+}
+
+// An inmenu line: +view, from= or under=, then its calls; false, `why` maybe saying more, when it is none.
+static bool inMenuRead(std::string rest, Manifest& manifest, std::string& why)
+{
+    Manifest::InMenu asked;
+    std::string option, after;
+    while (syntax::firstWord(rest, option, after)) {
+        const bool from = option.starts_with("from="), under = option.starts_with("under=");
+        double number = 0;
+        if (option == "+view")
+            asked.viewOnly = true;
+        else if (!from && !under)
+            break;
+        else if (asked.from || asked.under || !readNumber(std::string_view(option).substr(option.find('=') + 1), number) || !std::isfinite(number))
+            return false;
+        else
+            (from ? asked.from : asked.under) = number;
+        rest = after;
+    }
+    asked.calls = rest;
+    if (!callsRead(asked.calls, why))
+        return false;
+    manifest.inMenus.push_back(std::move(asked));
+    return true;
+}
+
 // What lines say together that they cannot: "" when nothing.
 std::string crossLineError(const Manifest& manifest)
 {
@@ -399,6 +458,10 @@ std::string crossLineError(const Manifest& manifest)
     if (std::ranges::any_of(manifest.marks, &MarkLine::pins) &&
         (!manifest.mapPins || std::ranges::none_of(manifest.mapPins->kinds, &syntax::PinKind::ends)))
         return "mark ... pins needs the map pins line and a map pin line with +done";
+    if (manifest.view && manifest.freeCamera.empty())
+        return "a hold with view= needs the freecamera line: the camera it moves";
+    if (!manifest.view && (manifest.viewFactors || std::ranges::any_of(manifest.inMenus, &Manifest::InMenu::viewOnly)))
+        return "choice +view and inmenu +view go with a hold with view=";
     if (std::string wrong = memory::startPatchesError(manifest.startPatches); !wrong.empty())
         return wrong;
     if (manifest.game.empty() || manifest.exe.empty() || manifest.engine != "redengine4" || manifest.addresses.empty())
@@ -441,19 +504,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!removeRead(rest, manifest, why))
                 return said("remove [quest=<tag>,...] [graded=<group>,...] [value=<call, with $item>] [combat=<calls>] [full=<calls>] <calls>");
         } else if (key == "inmenu") {
-            constexpr std::string_view kFrom = "from=";
-            constexpr const char* kUsage = "inmenu [from=<n>] <calls>";
-            Manifest::InMenu asked{rest, {}};
-            std::string option, calls;
-            if (rest.starts_with(kFrom)) {
-                double from = 0;
-                if (!syntax::firstWord(rest, option, calls) || !readNumber(std::string_view(option).substr(kFrom.size()), from) || !std::isfinite(from))
-                    return bad(kUsage);
-                asked = {calls, from};
-            }
-            if (!callsRead(asked.calls, why))
-                return said(kUsage);
-            manifest.inMenus.push_back(std::move(asked));
+            if (!inMenuRead(rest, manifest, why))
+                return said("inmenu [+view] [from=<n>|under=<n>] <calls>");
+        } else if (std::string_view words = rest; (key == "hold" || key == "choice") && syntax::takeMenuPage(words)) {
+            if (key == "hold" && !viewRead(words, manifest, why))
+                return said("hold pausewand <label> view=<back>,<right>,<up> <calls as it goes out> / <calls again and again> / <calls as it is back>, once");
+            if (key == "choice" && !viewFactorsRead(words, manifest, why))
+                return said("choice pausewand <label> +view <factors 1,0.7,1.5>, once");
         } else if (key == "button" || key == "hold") {
             const bool hold = key == "hold";
             const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, why);

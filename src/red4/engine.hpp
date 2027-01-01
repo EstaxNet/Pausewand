@@ -189,4 +189,16 @@ struct Camera {
 // The camera at the game's next tick; false and `error` when the game did not answer or has no camera system.
 bool readCamera(Camera& camera, std::string& error);
 
+using Place = std::array<float, 3>; // in metres
+// A component: where it is in the world, turned how (a quaternion, i j k r), and its own place in what holds it. None when
+// it cannot be read. On the game's thread.
+struct Pose {
+    Place place{}, local{};
+    std::array<float, 4> turn{};
+};
+std::optional<Pose> poseOf(std::uintptr_t component);
+// How far from `from`, in metres, the first thing that does not move stands on the way to each of `ends` (none: nothing on
+// the way), by the engine's own collisions; false and `error` when the game did not answer.
+bool readWays(const Place& from, const std::vector<Place>& ends, std::vector<std::optional<float>>& reached, std::string& error);
+
 } // namespace xm::red4

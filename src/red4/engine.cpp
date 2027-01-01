@@ -43,7 +43,8 @@ constexpr float kFixedPointOne = 131072;           // a WorldPosition's coordina
 constexpr std::size_t kTransformOrientation = 0x10; // a WorldTransform: its orientation after its position
 constexpr std::uintptr_t kEntityTransform = 0xB0;  // an entity: its transform component
 constexpr std::uintptr_t kWorldTransform = 0xE0;   // that component: where it is in the world (WorldTransform)
-constexpr std::size_t kValueSize = 64;             // an argument's room
+constexpr std::uintptr_t kLocalTransform = 0xC0;   // and where it is in what holds it (the same)
+constexpr std::size_t kValueSize = 96;             // an argument's room: the largest used, a ray's result
 constexpr std::size_t kResultSize = 0x1000;        // a result's room: a larger type (its GetSize) is refused
 
 // The address file's ids (RED4ext.SDK's AddressHashes.hpp) of the engine's functions used here.
@@ -675,6 +676,44 @@ bool assignValue(std::uintptr_t type, void* to, const void* from)
     }
 }
 
+// The kit's own swap($held, $other): the weak handle the object holds on $held, found in the object itself (no offset to
+// write in a manifest), made one on $other, each one's weak count kept right. Swapped already: nothing to do.
+bool swapHandle(std::uintptr_t object, const Call& call, const Variables& variables, std::string& error)
+{
+    constexpr std::uintptr_t kWeakCount = 4; // a reference count: the strong ones, then the weak ones (u32 each)
+    struct Handle {
+        std::uintptr_t object = 0, count = 0;
+        bool operator==(const Handle&) const = default;
+    };
+    const auto handle = [&](std::size_t at) {
+        Handle read;
+        const auto kept = at < call.arguments.size() ? variables.find(call.arguments[at]) : variables.end();
+        if (kept != variables.end())
+            std::memcpy(&read, kept->second.bytes.data(), sizeof(read));
+        return read;
+    };
+    const Handle held = handle(0), other = handle(1);
+    if (call.arguments.size() != 2 || !held.object || !held.count || !other.object || !other.count) {
+        error = "swap takes 2 arguments: an object kept ($name) the receiver holds, and the one to put instead";
+        return false;
+    }
+    bool swapped = false;
+    const std::uint32_t size = half(classOf(object) + kClassSize);
+    for (std::uintptr_t at = object; at + sizeof(Handle) <= object + size; at += sizeof(std::uintptr_t)) {
+        const Handle found{word(at), word(at + sizeof(std::uintptr_t))};
+        swapped = swapped || found == other;
+        if (found != held)
+            continue;
+        InterlockedIncrement(reinterpret_cast<volatile LONG*>(other.count + kWeakCount));
+        std::memcpy(reinterpret_cast<void*>(at), &other, sizeof(other));
+        InterlockedDecrement(reinterpret_cast<volatile LONG*>(held.count + kWeakCount));
+        return true;
+    }
+    if (!swapped)
+        error = "the object holds no handle on " + call.arguments[0];
+    return swapped;
+}
+
 bool setProperty(std::uintptr_t rtti, std::uintptr_t object, const Call& call, const std::optional<Bytes>& player, std::string& error)
 {
     if (call.arguments.size() != 2) {
@@ -1142,6 +1181,8 @@ bool perform(const Call& call, std::string& error, Answer& answer, const Variabl
         return setProperty(rtti, object, call, player, error);
     if (call.function == "get" && object)
         return getProperty(object, call, answer, error);
+    if (call.function == "swap" && object)
+        return swapHandle(object, call, variables, error);
     if (!function) {
         error = "no function " + call.function;
         return false;
@@ -1704,6 +1745,46 @@ std::optional<std::array<float, 3>> placeKept(std::uintptr_t placeAt)
     std::array<float, 3> place{};
     std::ranges::transform(*fixed, place.begin(), [](std::int32_t axis) { return static_cast<float>(axis) / kFixedPointOne; });
     return place;
+}
+
+std::optional<Pose> poseOf(std::uintptr_t component)
+{
+    const auto place = placeKept(component + kWorldTransform), local = placeKept(component + kLocalTransform);
+    const auto turn = own_memory::readAs<std::array<float, 4>>(component + kWorldTransform + kTransformOrientation);
+    return place && local && turn ? std::optional(Pose{*place, *local, *turn}) : std::nullopt;
+}
+
+bool readWays(const Place& from, const std::vector<Place>& ends, std::vector<std::optional<float>>& reached, std::string& error)
+{
+    reached.clear();
+    return readAtTick(error, [&](std::uintptr_t rtti) {
+        constexpr std::uint32_t kParams = 6; // from, to, the collision group, the result, only what stays, only what moves
+        std::uintptr_t klass = 0;
+        const std::uintptr_t system = rtti ? systemNamed(rtti, "gameSpatialQueriesSystem", klass) : 0;
+        const std::uintptr_t cast = system ? classFunction(klass, nameHash("SyncRaycastByCollisionGroup")) : 0;
+        if (!cast || half(cast + kFuncParamCount) != kParams ||
+            callVirtual(word(pointers(word(cast + kFuncParams), kParams)[3]), kTypeGetSize, 0) > kValueSize) {
+            error = "no gameSpatialQueriesSystem.SyncRaycastByCollisionGroup as known";
+            return false;
+        }
+        for (const Place& end : ends) {
+            std::vector<Value> values(kParams);
+            const std::uint64_t group = nameHash("Static");
+            for (const auto& [at, place] : {std::pair{0, from}, std::pair{1, end}}) {
+                const float point[4] = {place[0], place[1], place[2], 1};
+                std::memcpy(values[at].data(), point, sizeof(point));
+            }
+            std::memcpy(values[2].data(), &group, sizeof(group));
+            values[4][0] = 1;
+            Bytes hit{};
+            if (!invoke(rtti, cast, system, values, hit, error))
+                return false;
+            Place met{}; // the result starts with the place met
+            std::memcpy(met.data(), values[3].data(), sizeof(met));
+            reached.push_back(hit[0] ? std::optional(std::hypot(met[0] - from[0], met[1] - from[1], met[2] - from[2])) : std::nullopt);
+        }
+        return true;
+    });
 }
 
 bool readTargets(const TargetSearch& search, std::vector<Target>& targets, std::string& error)

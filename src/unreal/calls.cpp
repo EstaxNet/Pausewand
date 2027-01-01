@@ -229,10 +229,10 @@ void runPending(Pending* pending)
 {
     const xm::unreal::Reader* reader = g_reader.load();
     pending->gone = !reader || !reader->itemOf(reinterpret_cast<std::uintptr_t>(pending->object));
-    t_running = true;
+    const bool inAnother = std::exchange(t_running, true); // callHere, from code a queued call runs
     if (!pending->gone)
         pending->exception = runGuarded(pending);
-    t_running = false;
+    t_running = inAnother;
     pending->done = true;
     WakeByAddressSingle(&pending->done); // its caller at once, not at its next poll (only the address is used)
 }
@@ -510,6 +510,15 @@ std::string callNative(std::uintptr_t object, void (*work)(void* context), void*
 std::string call(std::uintptr_t object, std::uintptr_t function, void* params)
 {
     return callEach(object, function, std::span<void* const>(&params, 1));
+}
+
+bool callHere(std::uintptr_t object, std::uintptr_t function, void* params)
+{
+    if (!g_original || GetCurrentThreadId() != g_gameThread)
+        return false;
+    Pending pending{reinterpret_cast<void*>(object), reinterpret_cast<void*>(function), params};
+    runPending(&pending);
+    return !pending.gone && !pending.exception;
 }
 
 std::string callEach(std::uintptr_t object, std::uintptr_t function, std::span<void* const> params)
