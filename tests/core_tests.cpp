@@ -64,6 +64,7 @@
 #include "../modules/common/work_queue.hpp"
 #include "../modules/unreal_values/place_bytes.hpp"
 #include "../modules/unreal_values/rows.hpp"
+#include "../modules/unreal_values/unbent.hpp"
 #include "chrome/city_map.hpp"
 #include "chrome/emptied.hpp"
 #include "chrome/manifest.hpp"
@@ -1768,6 +1769,39 @@ static void unrealContainers()
 }
 
 // The world seen from the character's eyes, on the menu's own page; written back the same.
+// A body bent in two by the look, drawn with a back that bends a little: what it carries keeps the look.
+static void unbentBody()
+{
+    using namespace unbent;
+    const std::vector<std::string> names{"root", "low", "high", "skull", "arm", "hand", "lens", "held"};
+    const std::vector<int> parents{-1, 0, 1, 2, 2, 4, 0, 0};
+    const auto body = skeletonOf(names, parents, "lens", {"low", "high"}, "skull", {"arm", "held"});
+    CHECK((body && body->movedBy == std::vector<int>{-1, 0, 1, 2, 3, 3, -1, 4} && body->shoulders == std::vector<std::size_t>{4}));
+    CHECK(!skeletonOf(names, parents, "lens", {"low", "tail"}, "skull", {"arm"}));
+    CHECK(!skeletonOf(names, parents, "lens", {"low", "high"}, "skull", {"held"})); // no shoulder to follow
+    const Three places[]{{0, 0, 0}, {0, 0, 100}, {0, 0, 130}, {5, 0, 160}, {0, 20, 150}, {40, 20, 150}, {10, 0, 165}, {45, 20, 150}};
+    const Three across{0, -1, 0}; // x ahead, y on the right, z up
+    const auto alike = [](const Three& a, const Three& b) { const Three apart = minus(a, b); return std::hypot(apart[0], apart[1], apart[2]) < 1e-6; };
+    for (const double pitch : {0.0, 1.2, -1.2}) {
+        // As the game poses it: all from "high" up turned about the lens.
+        std::vector<Bone> bones;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const bool turns = i >= 2 && i != 6;
+            const Turn turn = turns ? about(across, pitch) : Turn{0, 0, 0, 1};
+            bones.push_back({turn, turns ? plus(places[6], turned(turn, minus(places[i], places[6]))) : places[i]});
+        }
+        const std::vector<Bone> game = bones;
+        bend(*body, bones, across, pitch, 0.3);
+        const auto ahead = [&](std::size_t bone) { return turned(bones[bone].turn, {1, 0, 0}); };
+        CHECK((alike(bones[0].place, places[0]) && alike(bones[1].place, places[1]) && alike(bones[6].place, places[6])));
+        CHECK((alike(ahead(5), turned(game[5].turn, {1, 0, 0})) && alike(ahead(7), ahead(5))));                          // the look kept
+        CHECK(alike(minus(bones[7].place, bones[5].place), minus(game[7].place, game[5].place)));                       // still in the hand
+        CHECK(std::abs(std::hypot(bones[2].place[0], bones[2].place[2] - 100) - 30) < 1e-6);                           // as long a back
+        CHECK(std::abs(std::asin(ahead(2)[2])) < 0.3 + 1e-6);                                                          // bent by no more
+        CHECK((pitch != 0 || alike(bones[3].place, places[3])) && ahead(3)[2] * pitch >= 0);                            // the head follows
+    }
+}
+
 static void firstPersonLine()
 {
     std::string error;
@@ -1791,6 +1825,27 @@ static void firstPersonLine()
           seen->eyes->held.empty() && toText(*parseManifest(toText(*turned), error)) == toText(*turned) &&
           toText(*turned).contains("with=\"bUseControllerRotationYaw,!Mesh/Parts[0]/Still\""));
     CHECK(!parseManifest("hold pausewand A view=60 eyes=head,1,1\nhold pausewand B view=60 eyes=head,1,1\n", error));
+    // The other way round, from behind the character: the materials' numbers and what the body wears, one on each line.
+    const auto behind = parseManifest("hold pausewand View view=60 +projection behind=300,40,-20 shades=Lens.Bend:0,Lens.Depth:1.5 "
+                                      "wears=\"/Game/Hats/Cap:Coat_A|Coat_B,\n  /Game/Hats/Mask\" unless=IsSighting(),Body/Asleep "
+                                      "bends=20,lens,low|high,skull,arm_a|arm_b shrinks=Reticle_C:0.5\n", error);
+    CHECK((behind && behind->eyes->shrunk.size() == 1 && behind->eyes->shrunk[0].widget == "Reticle_C" && behind->eyes->shrunk[0].scale == 0.5));
+    CHECK((behind && behind->eyes->bends.most == 20 && behind->eyes->bends.eyes == "lens" && behind->eyes->bends.head == "skull" &&
+           behind->eyes->bends.back == std::vector<std::string>{"low", "high"} && behind->eyes->bends.carried == std::vector<std::string>{"arm_a", "arm_b"}));
+    CHECK((behind && behind->eyes->behind && behind->eyes->behind->back == 300 && behind->eyes->behind->right == 40 && behind->eyes->behind->up == -20 &&
+           behind->eyes->shades.size() == 2 && behind->eyes->shades[1].collection == "Lens" && behind->eyes->shades[1].name == "Depth" &&
+           behind->eyes->shades[1].value == 1.5 && behind->eyes->worn.size() == 2 && behind->eyes->worn[0].asset == "/Game/Hats/Cap.Cap" &&
+           behind->eyes->worn[0].bodies == std::vector<std::string>{"Coat_A", "Coat_B"} && behind->eyes->worn[1].asset == "/Game/Hats/Mask.Mask" &&
+           behind->eyes->worn[1].bodies.empty() && behind->eyes->filmed[0] == "IsSighting()" && behind->eyes->projection && !seen->eyes->projection && !seen->eyes->behind));
+    CHECK(behind && parseManifest(toText(*behind), error) && toText(*parseManifest(toText(*behind), error)) == toText(*behind));
+    const auto spaced = parseManifest("hold pausewand View view=60 behind=300,0,0 bends=\"20,lens,low back|high back,skull,arm\"\n", error);
+    CHECK((spaced && toText(*parseManifest(toText(*spaced), error).or_else([] { return std::optional(Manifest{}); })) == toText(*spaced)));
+    for (const char* wrong : {"behind=300,40", "behind=0,40,0", "behind=3000,0,0", "behind=nan,0,0", "behind=300,0,0 eyes=head,1,1", "behind=300,0,0 hide=Hat",
+                              "behind=300,0,0 +headless", "behind=300,0,0 shades=Lens:1", "behind=300,0,0 shades=Lens.Bend", "behind=300,0,0 shades=Lens.Bend:x",
+                              "behind=300,0,0 wears=Hat", "behind=300,0,0 wears=/Game/Hats/", "behind=300,0,0 wears=/Game/Hat.Hat", "behind=300,0,0 wears=/Game/Hat:A||B",
+                              "behind=300,0,0 wears=/Game/A,,/Game/B", "eyes=head,1,1 wears=/Game/Hat", "behind=300,0,0 bends=20,lens,low|high,skull", "behind=300,0,0 shrinks=Reticle_C", "behind=300,0,0 shrinks=Reticle_C:0", "behind=300,0,0 shrinks=Reticle_C:2", "behind=300,0,0 bends=0,lens,low|high,skull,arm",
+                              "behind=300,0,0 bends=20,lens,low|,skull,arm", "behind=300,0,0 bends=20,lens,low,skull,", "eyes=head,1,1 bends=20,lens,low,skull,arm"})
+        CHECK(!parseManifest(std::string("hold pausewand View view=60 ") + wrong + "\n", error) && error.starts_with("line 1:"));
 }
 
 static void manifestParsing()
@@ -8095,6 +8150,7 @@ int main()
     unrealReflection();
     manifestParsing();
     firstPersonLine();
+    unbentBody();
     unrealContainers();
     playScript();
     cryManifest();

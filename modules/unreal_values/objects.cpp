@@ -424,15 +424,20 @@ std::uintptr_t defaultOf(const xm::unreal::Reader& ue, const PwHost& host, std::
     return found.object;
 }
 
+std::uintptr_t defaultNamed(const xm::unreal::Reader& ue, const PwHost& host, const std::string& name)
+{
+    const std::uintptr_t structure = classNamed(ue, host, name);
+    return structure ? defaultOf(ue, host, structure) : 0;
+}
+
 namespace {
 
 // A function library of the engine: its default object and a function of it; 0 if absent.
 std::pair<std::uintptr_t, std::uintptr_t> library(const xm::unreal::Reader& ue, const PwHost& host, std::string_view function,
                                                   const std::string& name = "KismetSystemLibrary")
 {
-    const std::uintptr_t structure = classNamed(ue, host, name);
-    const std::uintptr_t object = structure ? defaultOf(ue, host, structure) : 0;
-    return {object, object ? ue.findFunction(structure, function) : 0};
+    const std::uintptr_t object = defaultNamed(ue, host, name);
+    return {object, object ? ue.findFunction(ue.classOf(object), function) : 0};
 }
 
 constexpr const char* kTextLibrary = "KismetTextLibrary";
@@ -556,8 +561,7 @@ std::string textBy(const xm::unreal::Reader& ue, const PwHost& host, const std::
 {
     constexpr std::int32_t kLongest = 1024; // characters: a name
     const std::size_t dot = function.rfind('.');
-    const std::uintptr_t structure = dot == std::string::npos ? 0 : classNamed(ue, host, function.substr(0, dot));
-    const std::uintptr_t library = structure ? defaultOf(ue, host, structure) : 0;
+    const std::uintptr_t library = dot == std::string::npos ? 0 : defaultNamed(ue, host, function.substr(0, dot));
     const std::uintptr_t called = library ? calls::findFunction(ue, ue.classOf(library), function.substr(dot + 1)) : 0;
     std::vector<std::uint8_t> params;
     if (!called || !callFilled(ue, host, library, called, {"text:" + key}, params).empty())

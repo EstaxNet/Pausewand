@@ -811,11 +811,14 @@ struct ManifestSet {
     bool inExe() const { return objectClass == kInExecutable; }
 };
 
-// hold pausewand <label> view=<slot> eyes=<bone>,<ahead>,<up> [+headless] [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>] [with=<bool>,!<bool>,...] [unless=<bool>,...]:
+// hold pausewand <label> view=<slot> [+projection] eyes=<bone>,<ahead>,<up> [+headless] [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>] [with=<bool>,!<bool>,...] [unless=<bool>,...]:
 // the world drawn from the character's eyes while on, in a game seen from behind them.
+// hold pausewand <label> view=<slot> [+projection] behind=<back>,<right>,<up> [shades=<collection>.<name>:<number>,...] [wears=<mesh>[:<body>|...],...] [bends=<most degrees>,<the eyes' bone>,<back bone>|...,<head bone>,<carried bone>|...] [shrinks=<widget class>:<scale>,...] [with=...] [unless=...]:
+// the other way round, seen from behind them in a game seen from their eyes.
 struct ManifestEyes {
     std::string label;
     int slot = 0;                    // ULocalPlayer::GetViewPoint's, in the local player's virtual table
+    bool projection = false;         // or GetProjectionData's, in a build where that one holds a copy of the other, not a call
     std::string bone;                // the head's, in the character's body
     double ahead = 0, up = 0;        // cm from it to the eyes, along the look and across it
     bool headless = false;           // that bone hidden, with all that follows it: a body of one piece
@@ -832,8 +835,35 @@ struct ManifestEyes {
         bool value = true;
     };
     std::vector<Held> held;          // with=: given that value while the view is at the eyes, their own after
-    std::vector<std::string> filmed; // unless=: paths of bools from the character, the game's view while one is true (a dialogue it films
-                                     // without looking at something else)
+    std::vector<std::string> filmed; // unless=: paths of bools from the character, or "<Function>()" of theirs without arguments, the game's
+                                     // view while one is true (a dialogue it films without looking at something else)
+    struct Behind {
+        double back = 0, right = 0, up = 0; // cm from the eyes, across the look; up the world's
+    };
+    std::optional<Behind> behind; // the view goes there, instead of `bone`, `ahead`, `up`, `headless`, `hidden` and `facing`
+    struct Shade { // a number of a material parameter collection, given that value while the view is outside, its own after
+        std::string collection, name;
+        double value = 0;
+    };
+    std::vector<Shade> shades;
+    struct Worn { // a mesh put on the character's body while the view is outside, following its moves
+        std::string asset;               // "/Game/<path>/<name>.<name>"
+        std::vector<std::string> bodies; // only on those meshes of the body; empty: on all
+    };
+    std::vector<Worn> worn;
+    // The body bends by a few degrees only while the view is outside (unbent.hpp): its bones.
+    struct Bends {
+        double most = 0; // degrees; 0: as the game bends it
+        std::string eyes, head;
+        std::vector<std::string> back;    // from the lowest; the game turns the last with the look
+        std::vector<std::string> carried; // that keep the look: the arms, what they hold
+    };
+    Bends bends;
+    struct Shrunk { // a widget of the game's, a crosshair, drawn at that scale while the view is outside
+        std::string widget; // its class
+        double scale = 1;
+    };
+    std::vector<Shrunk> shrunk;
 };
 
 // choice <label> <option> <class> <field> <value>: one option of a choice row, the set line its option gives while

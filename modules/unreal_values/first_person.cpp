@@ -3,7 +3,9 @@
 
 #include "first_person.hpp"
 
+#include "asked.hpp"
 #include "objects.hpp"
+#include "outside_view.hpp"
 #include "switch_groups.hpp"
 #include "core/detour.hpp"
 #include "core/own_memory.hpp"
@@ -32,8 +34,10 @@ namespace firstperson {
 namespace {
 
 using xm::modules::g_host;
-using Three = std::array<double, 3>;
-using ViewPoint = void (*)(void* player, void* view, std::uintptr_t, std::uintptr_t); // its later arguments, on an older engine, passed on
+using asked::Asked;
+using asked::Three;
+// GetViewPoint(view), its later arguments, on an older engine, passed on; or GetProjectionData(viewport, projection, eye), a bool.
+using ViewPoint = std::uintptr_t (*)(void* player, std::uintptr_t, std::uintptr_t, std::uintptr_t);
 
 constexpr DWORD kLookMs = 50;                // the choice looked at
 constexpr unsigned long long kFindMs = 1000; // what it needs found again (a load makes another character, an outfit other parts)
@@ -42,13 +46,8 @@ constexpr int kDeepest = 6;                  // parts hung on parts hung on the 
 
 const xm::ManifestEyes* g_line = nullptr; // set once, before the thread starts
 std::atomic<void*> g_original{nullptr};
+std::atomic<std::uintptr_t> g_pawnAt{0}; // where the local player's controller keeps its character
 
-// A function without side effects asked on the game's thread: its parameters, filled once, and where its answer goes.
-struct Asked {
-    std::uintptr_t object = 0, function = 0;
-    std::vector<std::uint8_t> params;
-    std::size_t out = 0;
-};
 // What the view needs, found on the holder's thread, then only read.
 struct Known {
     std::uintptr_t pawn = 0;
@@ -59,50 +58,40 @@ struct Known {
     bool doubles = true;
     Asked head, actor;
     std::vector<objects::FieldAt> filmed;            // the line's unless=: one true, the game films the character
+    std::vector<Asked> says;                         // its functions, asked on the game's thread at each picture
+    std::atomic<bool> said{false};                   // one of them answered true at the last one
+    std::shared_ptr<outside::View> outside;          // behind=: the view goes there instead of the eyes
 };
 
 std::mutex g_lock; // guards these two
 std::shared_ptr<Known> g_known;
 std::optional<Three> g_eyes;
 
-Three threeIn(const std::uint8_t* at, bool doubles)
-{
-    Three three{};
-    for (std::size_t i = 0; i < three.size(); ++i)
-        if (doubles) {
-            std::memcpy(&three[i], at + i * sizeof(double), sizeof(double));
-        } else {
-            float narrow = 0;
-            std::memcpy(&narrow, at + i * sizeof(float), sizeof(float));
-            three[i] = narrow;
-        }
-    return three;
-}
+// A view the game answered: where its place is, and its turn (pitch, yaw, degrees).
+struct Seen {
+    std::uint8_t* place = nullptr;
+    Three turn{};
+};
 
-void writeThree(std::uint8_t* at, const Three& three, bool doubles)
+// In a projection (FSceneViewProjectionData): its origin first, then the matrix turning the world to the view, whose third
+// column is the look.
+Seen seenInProjection(std::uint8_t* projection, bool doubles)
 {
-    for (std::size_t i = 0; i < three.size(); ++i)
-        if (const float narrow = static_cast<float>(three[i]); doubles)
-            std::memcpy(at + i * sizeof(double), &three[i], sizeof(double));
-        else
-            std::memcpy(at + i * sizeof(float), &narrow, sizeof(float));
-}
-
-std::optional<Three> answerOf(Asked& asked, bool doubles)
-{
-    if (!calls::callHere(asked.object, asked.function, asked.params.data()))
-        return std::nullopt;
-    return threeIn(asked.params.data() + asked.out, doubles);
+    const std::size_t number = doubles ? sizeof(double) : sizeof(float), matrix = 4 * number; // aligned on 16 bytes
+    Three look{};
+    for (std::size_t row = 0; row < look.size(); ++row)
+        look[row] = asked::numberIn(projection + matrix + (row * 4 + 2) * number, doubles);
+    return {projection, {std::atan2(look[2], std::hypot(look[0], look[1])) / xm::unreal::kRadiansPerDegree,
+                         std::atan2(look[1], look[0]) / xm::unreal::kRadiansPerDegree, 0}};
 }
 
 // The eyes for that view: the head's place, then ahead along the look (the neck turns with it) and up.
-std::optional<Three> eyesFor(Known& known, const std::uint8_t* view)
+std::optional<Three> eyesFor(Known& known, const Seen& view)
 {
-    const auto head = answerOf(known.head, known.doubles), actor = answerOf(known.actor, known.doubles);
+    const auto head = asked::placeFrom(known.head, known.doubles), actor = asked::placeFrom(known.actor, known.doubles);
     if (!head || !actor)
         return std::nullopt;
-    const Three turn = threeIn(view + known.turn, known.doubles); // pitch, yaw, roll
-    const double pitch = turn[0] * xm::unreal::kRadiansPerDegree, yaw = turn[1] * xm::unreal::kRadiansPerDegree;
+    const double pitch = view.turn[0] * xm::unreal::kRadiansPerDegree, yaw = view.turn[1] * xm::unreal::kRadiansPerDegree;
     static xm::modules::Steadied steadied(kCut); // the game's thread only
     Three eyes = steadied.at(*head, *actor);
     eyes[0] += std::cos(pitch) * std::cos(yaw) * g_line->ahead - std::sin(pitch) * std::cos(yaw) * g_line->up;
@@ -111,34 +100,65 @@ std::optional<Three> eyesFor(Known& known, const std::uint8_t* view)
     return eyes;
 }
 
+// Behind the character for that view, out of their eyes: their swing softened, which shakes a view from further away.
+std::optional<Three> behindFor(Known& known, const Seen& view)
+{
+    const auto actor = asked::placeFrom(known.actor, known.doubles);
+    if (!actor)
+        return std::nullopt;
+    static xm::modules::Steadied steadied(kCut); // the game's thread only
+    return known.outside->placeFor(steadied.at(asked::threeIn(view.place, known.doubles), *actor), view.turn[0], view.turn[1]);
+}
+
 std::uintptr_t pointerAt(std::uintptr_t address) { return xm::own_memory::readPointer(address).value_or(0); }
 
 // The game films the character while still looking at them. Any thread.
 bool filmed(const Known& known)
 {
-    return std::ranges::any_of(known.filmed, [](const auto& at) { return objects::boolAt(*g_host, at.address, at.field).value_or(false); });
+    return known.said || std::ranges::any_of(known.filmed, [](const auto& at) { return objects::boolAt(*g_host, at.address, at.field).value_or(false); });
 }
 
 // In place of the game's function, on its thread, before each picture.
-void viewPoint(void* player, void* view, std::uintptr_t third, std::uintptr_t fourth)
+std::uintptr_t viewPoint(void* player, std::uintptr_t second, std::uintptr_t third, std::uintptr_t fourth)
 {
-    reinterpret_cast<ViewPoint>(g_original.load())(player, view, third, fourth);
+    const std::uintptr_t answer = reinterpret_cast<ViewPoint>(g_original.load())(player, second, third, fourth);
+    if (g_line->projection && !static_cast<std::uint8_t>(answer)) // no picture to draw: nothing filled
+        return answer;
     std::shared_ptr<Known> known;
     if (xm::modules::otherViewWanted()) {
         const std::lock_guard lock(g_lock);
         known = g_known;
     }
+    static std::shared_ptr<outside::View> worn; // the last one shown, until given back
     std::optional<Three> eyes;
+    Seen seen;
     if (known && pointerAt(known->controllerAt) == known->controller && pointerAt(known->pawnAt) == known->pawn) {
+        known->said = std::ranges::any_of(known->says, [](Asked& says) { return says.call() && says.params[says.out] != 0; });
         // What it blends to counts at once, as it does for bOwnerNoSee: the head is never missing from a view outside.
         const std::uintptr_t pending = pointerAt(known->pendingAt);
-        if (!filmed(*known) && (pending ? pending : pointerAt(known->targetAt)) == known->pawn)
-            eyes = eyesFor(*known, static_cast<std::uint8_t*>(view));
+        if (!filmed(*known) && (pending ? pending : pointerAt(known->targetAt)) == known->pawn) {
+            if (auto* const view = reinterpret_cast<std::uint8_t*>(g_line->projection ? third : second); g_line->projection)
+                seen = seenInProjection(view, known->doubles);
+            else
+                seen = {view + known->place, asked::threeIn(view + known->turn, known->doubles)};
+            eyes = known->outside ? behindFor(*known, seen) : eyesFor(*known, seen);
+        }
+        worn = known->outside;
+    }
+    if (worn) {
+        // shortcut: the character's place in memory is enough to know them, until a game where another one comes at the same.
+        const auto at = g_pawnAt.load();
+        if (at && pointerAt(at) == worn->pawn()) {
+            worn->show(eyes.has_value());
+            if (!known) // kept until then: turned off while the character is not played, it is still to be given back
+                worn.reset();
+        }
     }
     if (eyes)
-        writeThree(static_cast<std::uint8_t*>(view) + known->place, *eyes, known->doubles);
+        asked::writeNumbers(seen.place, *eyes, known->doubles);
     const std::lock_guard lock(g_lock);
     g_eyes = eyes;
+    return answer;
 }
 
 // Said when it changes, by the holder's thread.
@@ -146,20 +166,6 @@ void say(const std::string& text)
 {
     static std::string last;
     xm::modules::sayChanged(last, "first person: " + text);
-}
-
-// The function of that name made ready to be asked; none when the object has not got it.
-std::optional<Asked> asked(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& name, const std::vector<std::string>& args)
-{
-    Asked made{.object = object, .function = object ? calls::findFunction(ue, ue.classOf(object), name) : 0};
-    if (!made.function || !calls::fillParams(ue, objects::gameRead(g_host), made.function, args, made.params).empty())
-        return std::nullopt;
-    const auto fields = ue.fields(made.function);
-    const auto out = std::ranges::find(fields, std::string("ReturnValue"), &xm::unreal::Field::name);
-    if (out == fields.end() || static_cast<std::size_t>(out->offset + out->size) > made.params.size())
-        return std::nullopt;
-    made.out = static_cast<std::size_t>(out->offset);
-    return made;
 }
 
 // Everything the view needs of that character; none, said why, when the game lacks some of it.
@@ -182,12 +188,17 @@ std::shared_ptr<Known> find(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     const auto view = objects::fieldAt(ue, *g_host, manager, "ViewTarget.POV");
     const auto place = view ? objects::fieldOf(ue, view->field.structure, "Location") : std::nullopt;
     const auto turn = view ? objects::fieldOf(ue, view->field.structure, "Rotation") : std::nullopt;
-    auto head = asked(ue, mesh, "GetSocketLocation", {"name:" + g_line->bone});
-    auto actor = asked(ue, pawn, "K2_GetActorLocation", {});
+    auto head = g_line->behind ? std::optional<Asked>(std::in_place) : asked::ready(ue, *g_host, mesh, "GetSocketLocation", {"name:" + g_line->bone});
+    auto actor = asked::ready(ue, *g_host, pawn, "K2_GetActorLocation", {});
     if (!known->controllerAt || !known->pawnAt || !known->targetAt || !known->pendingAt || !place || !turn || !head || !actor)
         return say("the engine's view or body is not as expected"), nullptr;
     for (const std::string& path : g_line->filmed)
-        if (const auto at = objects::fieldAt(ue, *g_host, pawn, path))
+        if (path.ends_with("()")) {
+            auto says = asked::ready(ue, *g_host, pawn, path.substr(0, path.size() - 2), {});
+            if (!says || !asked::parameterOf(ue, says->function, "ReturnValue"))
+                return say("no " + path + " that answers on the character"), nullptr;
+            known->says.push_back(std::move(*says));
+        } else if (const auto at = objects::fieldAt(ue, *g_host, pawn, path))
             known->filmed.push_back(*at);
         else
             return say("no " + path + " on the character"), nullptr;
@@ -196,6 +207,23 @@ std::shared_ptr<Known> find(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     known->doubles = place->size == 3 * sizeof(double);
     known->head = std::move(*head);
     known->actor = std::move(*actor);
+    g_pawnAt = known->pawnAt;
+    if (g_line->behind) {
+        static std::shared_ptr<outside::View> made; // the holder's thread only
+        static std::int32_t madeFor = -1;           // its character in the object table: a load may make another at the same address
+        std::string why;
+        if (const std::int32_t index = objects::indexOf(*g_host, pawn); !made || made->pawn() != pawn || madeFor != index) {
+            made = outside::View::make(ue, pawn, mesh, *g_line, known->doubles, why);
+            madeFor = index;
+        }
+        if (made)
+            made->dress(ue, why);
+        if (!why.empty())
+            say(why);
+        if (!made)
+            return nullptr;
+        known->outside = made;
+    }
     if (!g_original.load()) {
         const std::uintptr_t function = pointerAt(pointerAt(player) + static_cast<std::uintptr_t>(g_line->slot) * sizeof(void*));
         if (const std::string failed = xm::detour::replaceWith(function, reinterpret_cast<const void*>(&viewPoint), g_original); !failed.empty())
@@ -237,12 +265,11 @@ std::vector<Hidden> g_hidden; // the holder's thread only
 std::optional<std::vector<std::uint8_t>> callOn(const xm::unreal::Reader& ue, std::uintptr_t part, const std::string& name,
                                                 const std::vector<std::string>& args)
 {
-    const std::uintptr_t function = calls::findFunction(ue, ue.classOf(part), name);
-    std::vector<std::uint8_t> params;
-    const std::string failed = function ? objects::callFilled(ue, *g_host, part, function, args, params) : "no such function";
-    if (!failed.empty())
-        return say(std::format("{} on {}: {}", name, ue.nameOf(part), failed)), std::nullopt;
-    return objects::returned(ue, function, params);
+    std::string why;
+    auto answer = asked::callNow(ue, *g_host, part, name, args, why);
+    if (!why.empty())
+        say(why);
+    return answer;
 }
 
 // The same, for a function that takes a bool.
@@ -381,6 +408,10 @@ void pass(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     const bool whole = atEyes || showBone(ue);
     const bool on = xm::modules::otherViewWanted();
     std::shared_ptr<Known> known = on ? find(ue, pawn) : nullptr;
+    if (known) {
+        const std::lock_guard lock(g_lock);
+        known->said = g_known && g_known->said; // asked again at the next picture only
+    }
     const bool hidden = known && !filmed(*known);
     if (hidden)
         hideHead(ue, pawn);
@@ -397,7 +428,7 @@ void pass(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEyes& line)
 {
     g_line = &line;
-    xm::modules::addViewRow(host, line.label, xm::modules::View::ThirdPerson);
+    xm::modules::addViewRow(host, line.label, line.behind ? xm::modules::View::FirstPerson : xm::modules::View::ThirdPerson);
     std::thread([&holder] {
         static std::atomic<bool> queued = false; // one pass waiting at most: the holder keeps it while no character is there
         std::pair<bool, bool> was; // the choice, and the view at the eyes

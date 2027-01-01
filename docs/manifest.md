@@ -758,13 +758,15 @@ Needs Pausewand 0.2.2 (`requires 0.2.2`).
 ## First person in a game seen from behind
 
 ```
-hold pausewand <label> view=<slot> eyes=<bone>,<cm ahead>,<cm up> [+headless] [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>] [with=<bool>,!<bool>,...] [unless=<bool>,...]
+hold pausewand <label> view=<slot> [+projection] eyes=<bone>,<cm ahead>,<cm up> [+headless] [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>] [with=<bool>,!<bool>,...] [unless=<bool>,...]
 ```
 
 A choice on the Pausewand page between third person, the game's own and the first shown, and first person: the world drawn from
 the character's eyes. Once in a manifest. The engine asks the local player for the point
 of view just before each picture (`ULocalPlayer::GetViewPoint`, a virtual function): `view` is its slot in the vtable, 400 at
-most, to read in the executable (it changes with the engine's version). Only the place drawn from is changed: the camera,
+most, to read in the executable (it changes with the engine's version). In a build where the picture's own function
+(`ULocalPlayer::GetProjectionData`) holds a copy of that one instead of calling it, changing the first moves nothing: `view`
+is then the slot of the second, with `+projection`. Only the place drawn from is changed: the camera,
 the aim and the rest of the game still work from behind the character, and the overlay follows the view drawn.
 
 `eyes` names the bone of the character's `Mesh` to look from, then how far ahead along the look and how far up, 50 cm at most
@@ -787,10 +789,43 @@ the look. One whose animation then keeps the feet where they were (a root offset
 animation instance: `Mesh/LinkedInstances[0]/<bool>`.
 
 `unless` is for a game that films a dialogue while still looking at the character: the fields, paths from the character, that are
-true meanwhile. The view is the game's while one of them is.
+true meanwhile, or functions of the character without arguments that answer so (`IsTalking()`). The view is the game's while
+one of them is.
 
 ```
 hold pausewand "View" view=60 eyes=head,12,8 hide="Long Hair,Helmet" facing=Movement,PushTurn,2,1,PopTurn
+```
+
+## Third person in a game seen from the eyes
+
+```
+hold pausewand <label> view=<slot> [+projection] behind=<cm back>,<cm right>,<cm up> [shades=<collection>.<name>:<number>,...] [wears="<mesh>[:<body>|<body>...],..."] [bends=<most degrees>,<the eyes' bone>,<back bone>|...,<head bone>,<carried bone>|...] [shrinks=<widget class>:<scale>,...] [with=<bool>,!<bool>,...] [unless=<bool or Function()>,...]
+```
+
+The same choice the other way round, first person the game's own: the world drawn from behind the character. `behind` says how
+far behind their eyes along the look, to the right and up, 1000 cm at most each way. The view comes closer when a wall stands
+there (a sphere traced on what stops the engine's cameras), and back to the eyes when less than 60 cm is left. `view`, `with`
+and `unless` are as above; `unless` is where aiming down the sights goes (`IsSighting()`).
+
+The body such a game gives its player is made to be seen from their eyes only. `shades` sets numbers of a material parameter
+collection (its name, then the number's) while the view is outside, and gives the game's own back after: many games draw the
+arms and the weapon with a field of view of their own, by a distortion these numbers hold. `wears` puts meshes on the body
+meanwhile, following its moves (the same skeleton): the head it has not got. A mesh is its path in the game's files
+(`/Game/Hats/Cap`), for the meshes of the body named after it, or for any. One may be written on each line.
+
+`bends` makes the body bend by a few degrees only meanwhile. Made to carry the camera, it has the top of its back turned about
+the eyes by all the look goes up or down: seen from a side, folded in two. The bones about to be drawn are posed again: the
+whole back bends, by no more than those degrees, the head turns half of the rest, and what is carried keeps the look, moved
+along with the shoulders. Name the bone the camera is on, those of the back from the lowest (the game turns the last), the
+head, then each arm and the bone of what they hold when it is not under them. Nothing of the game's look, aim or camera is
+changed.
+
+`shrinks` draws widgets of the game's smaller meanwhile, each by its class and its scale, 1 at most: a crosshair made for a
+view without a character in the way.
+
+```
+hold pausewand "View" view=60 behind=380,40,-20 shades=Arms.Bend:0 wears="/Game/Hats/Cap:Coat_A|Coat_B,
+  /Game/Hats/Mask" bends=20,lens,low|middle|high,skull,arm_l|arm_r|held shrinks=Reticle_C:0.5 unless=IsSighting(),IsTalking()
 ```
 
 ## Changing a constant a blueprint passes

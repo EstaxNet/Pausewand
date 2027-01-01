@@ -161,6 +161,8 @@ std::uintptr_t follow(const xm::unreal::Reader& ue, const PwHost& host, std::uin
 
 // A class's default object (Default__<class>), kept per class and thread while it lives; 0 if none.
 std::uintptr_t defaultOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t structure);
+// That of the class of that name: what a function library is called on. 0 if none.
+std::uintptr_t defaultNamed(const xm::unreal::Reader& ue, const PwHost& host, const std::string& name);
 
 // A soft reference to an asset by its path ("/Game/UI/T_Loading.T_Loading", a class's "/Game/A/B.B_C"), as a
 // TSoftObjectPtr or TSoftClassPtr parameter holds it: a weak pointer left empty, then the path the engine's

@@ -4,7 +4,7 @@
 #pragma once
 
 // A hold line's view=: what is drawn seen from the character's eyes while the View row says so, the game itself staying in third
-// person. The engine asks the local player for the point of view right before each picture (ULocalPlayer::GetViewPoint): its
+// person; or, with behind=, from behind them in a game played in first person (outside_view.hpp). The engine asks the local player for the point of view right before each picture (ULocalPlayer::GetViewPoint): its
 // place alone is changed there, so the game's camera, its aim and its walls are as before. Only while the game looks at the
 // character: a cutscene, a dialogue's camera or the free camera look through something else, and keep their view. The head is
 // hidden the way the engine hides a first person character from their own view (bOwnerNoSee), its shadow kept.

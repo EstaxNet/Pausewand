@@ -31,16 +31,19 @@ constexpr std::pair<const char*, std::string ManifestDetect::*> kDetectPaths[] =
     {"stolen", &ManifestDetect::stolenPath}, {"locked", &ManifestDetect::lockedPath},
 };
 
-constexpr std::string_view kHeadless = "headless"; // a flag of the hold with eyes=
+constexpr std::string_view kHeadless = "headless";     // a flag of the hold with eyes=
+constexpr std::string_view kProjection = "projection"; // and one of both its forms
 
-// Words as an option lists them ("A,B").
-std::string withCommas(const std::vector<std::string>& words)
+std::string joined(const std::vector<std::string>& words, std::string_view between)
 {
     std::string text;
     for (const std::string& word : words)
-        text += (text.empty() ? "" : ",") + word;
+        text.append(text.empty() ? "" : between).append(word);
     return text;
 }
+
+// Words as an option lists them ("A,B").
+std::string withCommas(const std::vector<std::string>& words) { return joined(words, ","); }
 
 // A label as a line writes it: quoted when it has a space, so that takeQuoted reads it back whole.
 std::string labelWord(const std::string& label)
@@ -2162,23 +2165,105 @@ std::optional<ManifestAttitude> attitudeOf(std::string_view rest)
     return read;
 }
 
-// A hold line with eyes= (ManifestEyes), after its page; none, `why` maybe saying more, when it does not read.
+// Names with '|' between them.
+std::vector<std::string> apart(std::string_view word)
+{
+    std::vector<std::string> names;
+    for (const auto name : std::views::split(word, '|'))
+        names.emplace_back(name.begin(), name.end());
+    return names;
+}
+
+// bends=: the most degrees, then bones.
+bool readBends(const std::vector<std::string>& words, ManifestEyes::Bends& bends)
+{
+    constexpr double kMost = 90; // degrees: more, the back would be folded again
+    if (words.size() != 5 || !readNumber(words[0], bends.most) || !(bends.most > 0 && bends.most <= kMost))
+        return false;
+    bends.eyes = words[1], bends.back = apart(words[2]), bends.head = words[3], bends.carried = apart(words[4]);
+    return !bends.eyes.empty() && !bends.back.empty() && !bends.head.empty() && !bends.carried.empty() &&
+           std::ranges::none_of(bends.back, &std::string::empty) && std::ranges::none_of(bends.carried, &std::string::empty);
+}
+
+// Options of a hold line with behind= (ManifestEyes::Behind): the place, the materials' numbers, what the body wears, how it bends.
+bool readBehind(const syntax::Setting& line, ManifestEyes& eyes)
+{
+    constexpr double kFurthest = 1000; // cm: further, the character is lost from sight
+    const std::vector<std::string> place = syntax::listed(line, "behind"), shades = syntax::listed(line, "shades"), worn = syntax::listed(line, "wears");
+    ManifestEyes::Behind& behind = eyes.behind.emplace();
+    if (place.size() != 3 || !readNumber(place[0], behind.back) || !readNumber(place[1], behind.right) || !readNumber(place[2], behind.up) ||
+        !(behind.back > 0 && behind.back <= kFurthest) || !(std::abs(behind.right) <= kFurthest) || !(std::abs(behind.up) <= kFurthest))
+        return false;
+    for (const std::string& word : shades) {
+        ManifestEyes::Shade shade;
+        std::string where, number;
+        if (!syntax::halves(word, where, number) || !readNumber(number, shade.value) || !std::isfinite(shade.value))
+            return false;
+        const std::size_t dot = where.find('.');
+        if (dot == std::string::npos || dot == 0 || dot + 1 == where.size())
+            return false;
+        shade.collection = where.substr(0, dot), shade.name = where.substr(dot + 1);
+        eyes.shades.push_back(std::move(shade));
+    }
+    for (const std::string& word : worn) {
+        const std::size_t from = word.find_first_not_of(" \t\n"); // one on each line of the manifest
+        if (from == std::string::npos)
+            return false;
+        const std::string item = word.substr(from);
+        ManifestEyes::Worn wears;
+        std::string bodies;
+        if (!syntax::halves(item, wears.asset, bodies))
+            wears.asset = item;
+        wears.bodies = apart(bodies);
+        const std::size_t slash = wears.asset.rfind('/');
+        if (!wears.asset.starts_with('/') || slash == 0 || slash + 1 == wears.asset.size() || wears.asset.find_first_of(".: ") != std::string::npos ||
+            std::ranges::any_of(wears.bodies, &std::string::empty))
+            return false;
+        wears.asset += "." + wears.asset.substr(slash + 1);
+        eyes.worn.push_back(std::move(wears));
+    }
+    for (const std::string& word : syntax::listed(line, "shrinks")) {
+        ManifestEyes::Shrunk shrunk;
+        std::string scale;
+        if (!syntax::halves(word, shrunk.widget, scale) || !readNumber(scale, shrunk.scale) || !(shrunk.scale > 0 && shrunk.scale <= 1))
+            return false;
+        eyes.shrunk.push_back(std::move(shrunk));
+    }
+    if (line.options.contains("shrinks") && eyes.shrunk.empty())
+        return false;
+    if (line.options.contains("bends") && !readBends(syntax::listed(line, "bends"), eyes.bends))
+        return false;
+    return !(line.options.contains("shades") && shades.empty()) && !(line.options.contains("wears") && worn.empty());
+}
+
+// A hold line with eyes= or behind= (ManifestEyes), after its page; none, `why` maybe saying more, when it does not read.
 std::optional<ManifestEyes> eyesOf(std::string_view words, std::string& why)
 {
     constexpr int kMostSlots = 400;      // more functions than any player's class has
     constexpr double kFurthest = 50;     // cm: further from the head, no longer its eyes
+    static constexpr std::initializer_list<std::string_view> kInside{"view", "eyes", "hide", "facing", "with", "unless"};
+    static constexpr std::initializer_list<std::string_view> kOutside{"view", "behind", "shades", "wears", "bends", "shrinks", "with", "unless"};
     const auto line = syntax::setting(words, why);
-    if (!line || line->words.size() != 1 || line->flags.size() != line->flags.count(std::string(kHeadless)))
+    const bool outside = line && line->options.contains("behind");
+    if (!line || line->words.size() != 1 ||
+        std::ranges::any_of(line->flags, [&](const std::string& flag) { return flag != kProjection && (outside || flag != kHeadless); }))
         return std::nullopt;
     for (const auto& [name, value] : line->options)
-        if (name != "view" && name != "eyes" && name != "hide" && name != "facing" && name != "with" && name != "unless")
+        if (!std::ranges::contains(outside ? kOutside : kInside, name))
             return std::nullopt;
-    ManifestEyes eyes{.label = line->words[0], .headless = !line->flags.empty()};
-    const std::vector<std::string> place = syntax::listed(*line, "eyes");
-    if (!readNumber(line->option("view"), eyes.slot) || eyes.slot < 0 || eyes.slot > kMostSlots || place.size() != 3 ||
-        !readNumber(place[1], eyes.ahead) || !readNumber(place[2], eyes.up) || !(std::abs(eyes.ahead) <= kFurthest) || !(std::abs(eyes.up) <= kFurthest))
+    ManifestEyes eyes{.label = line->words[0], .projection = line->flags.contains(std::string(kProjection)),
+                      .headless = line->flags.contains(std::string(kHeadless))};
+    if (!readNumber(line->option("view"), eyes.slot) || eyes.slot < 0 || eyes.slot > kMostSlots)
         return std::nullopt;
-    eyes.bone = place[0];
+    if (const std::vector<std::string> place = syntax::listed(*line, "eyes"); outside) {
+        if (!readBehind(*line, eyes))
+            return std::nullopt;
+    } else if (place.size() != 3 || !readNumber(place[1], eyes.ahead) || !readNumber(place[2], eyes.up) || !(std::abs(eyes.ahead) <= kFurthest) ||
+               !(std::abs(eyes.up) <= kFurthest)) {
+        return std::nullopt;
+    } else {
+        eyes.bone = place[0];
+    }
     eyes.hidden = syntax::listed(*line, "hide");
     eyes.filmed = syntax::listed(*line, "unless");
     if ((line->options.contains("hide") && eyes.hidden.empty()) || (line->options.contains("unless") && eyes.filmed.empty()))
@@ -2287,7 +2372,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::string why;
             auto eyes = manifest.eyes ? std::nullopt : eyesOf(words, why);
             if (!eyes)
-                return bad("hold pausewand <label> view=<slot> eyes=<bone>,<cm ahead>,<cm up> [+headless] [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>] [with=<bool>,!<bool>,...] [unless=<bool>,...], once" + (why.empty() ? why : ": " + why));
+                return bad("hold pausewand <label> view=<slot> [+projection] eyes=<bone>,<cm ahead>,<cm up> [+headless] [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>] [with=<bool>,!<bool>,...] [unless=<bool or Function()>,...], or behind=<cm back>,<cm right>,<cm up> [shades=<collection>.<name>:<number>,...] [wears=<mesh>[:<body>|<body>...],...] [bends=<most degrees>,<the eyes' bone>,<back bone>|...,<head bone>,<carried bone>|...] [shrinks=<widget class>:<scale>,...] in place of eyes=, hide= and facing=, once" + (why.empty() ? why : ": " + why));
             manifest.eyes = std::move(eyes);
             continue;
         }
@@ -2926,7 +3011,33 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
     for (const ManifestSet& fov : manifest.fovs)
         text += std::format("fov {} {}\n", fov.objectClass, fov.field);
     if (const auto& eyes = manifest.eyes) {
-        text += std::format("hold pausewand {} view={} eyes={},{},{}", labelWord(eyes->label), eyes->slot, eyes->bone, eyes->ahead, eyes->up);
+        text += std::format("hold pausewand {} view={} ", labelWord(eyes->label), eyes->slot);
+        if (const auto& behind = eyes->behind)
+            text += std::format("behind={},{},{}", behind->back, behind->right, behind->up);
+        else
+            text += std::format("eyes={},{},{}", eyes->bone, eyes->ahead, eyes->up);
+        if (eyes->projection)
+            text += std::format(" +{}", kProjection);
+        std::vector<std::string> shades, worn;
+        for (const auto& shade : eyes->shades)
+            shades.push_back(std::format("{}.{}:{}", shade.collection, shade.name, shade.value));
+        for (const auto& wears : eyes->worn) {
+            std::string& item = worn.emplace_back(wears.asset.substr(0, wears.asset.rfind('.')));
+            if (!wears.bodies.empty())
+                item += ":" + joined(wears.bodies, "|");
+        }
+        if (!shades.empty())
+            text += std::format(" shades=\"{}\"", withCommas(shades));
+        if (!worn.empty())
+            text += std::format(" wears=\"{}\"", withCommas(worn));
+        std::vector<std::string> shrunk;
+        for (const auto& widget : eyes->shrunk)
+            shrunk.push_back(std::format("{}:{}", widget.widget, widget.scale));
+        if (!shrunk.empty())
+            text += std::format(" shrinks=\"{}\"", withCommas(shrunk));
+        if (const auto& bends = eyes->bends; bends.most > 0) {
+            text += std::format(" bends=\"{},{},{},{},{}\"", bends.most, bends.eyes, joined(bends.back, "|"), bends.head, joined(bends.carried, "|"));
+        }
         if (eyes->headless)
             text += std::format(" +{}", kHeadless);
         if (!eyes->hidden.empty())
