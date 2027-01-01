@@ -59,6 +59,7 @@
 #include "core/text_pieces.hpp"
 #include "../modules/common/page_rows.hpp"
 #include "../modules/common/positions.hpp"
+#include "../modules/common/third_person.hpp"
 #include "../modules/common/work_queue.hpp"
 #include "../modules/unreal_values/place_bytes.hpp"
 #include "../modules/unreal_values/rows.hpp"
@@ -4526,6 +4527,27 @@ static void detourCallAfter()
     CHECK(faultCaught(reinterpret_cast<long long (*)(long long)>(code + 192)) && g_afterCalls == 3);
 }
 
+static std::atomic<void*> g_replaced{nullptr};
+static long long replacing(long long x)
+{
+    return 10 * reinterpret_cast<long long (*)(long long)>(g_replaced.load())(x + 1);
+}
+
+// core/detour: replaceWith runs ours in the function's place, which reaches the function as it was.
+static void detourReplaceWith()
+{
+    constexpr std::size_t kPage = 4096;
+    std::uint8_t* code = xm::detour::allocateNear(reinterpret_cast<std::uintptr_t>(&replacing), kPage); // executable
+    CHECK(code != nullptr);
+    if (!code)
+        return;
+    writeTestFunctions(code);
+    CHECK(xm::detour::replaceWith(reinterpret_cast<std::uintptr_t>(code), reinterpret_cast<const void*>(&replacing), g_replaced).empty());
+    CHECK(reinterpret_cast<long long (*)(long long)>(code)(4) == 60); // 10 * ((4 + 1) + 1)
+    std::atomic<void*> none{code};
+    CHECK(!xm::detour::replaceWith(0x10, reinterpret_cast<const void*>(&replacing), none).empty());
+}
+
 // memory/archives: a name's hash, then an index, a container, a compressed file and a texture file built by hand.
 static void memoryArchives()
 {
@@ -6937,7 +6959,7 @@ static void cryManifest()
     CHECK(toNothing && (toNothing->paramMultipliers[0].factors == std::vector<float>{1, 0.5f, 0}));
     for (const char* line : {"choice X factors=2,3 Key\n", "choice X factors=1,2\n", "choice X factors=1,2 /\n",
                              "choice X\n", "choice X factors=1,0 /Distance\n", "choice X factors=1,-1 Key\n"})
-        CHECK(!cryLines(line) && error.find("choice <label>") != std::string::npos);
+        CHECK(!cryLines(line) && error.find("choice [pausewand] <label>") != std::string::npos);
     CHECK(!cryLines("switch\n"));
     // A switch +console: its on and off console commands, split at the last " / ".
     const auto consoleSwitch = cryLines("switch Herbs +console herb_time 0.1 / herb_time 1.4\n");
@@ -6979,6 +7001,35 @@ static void cryManifest()
     for (const char* line : {"overlayhide object=C_Films return p()\n", "overlayhide object=+50 return p()\n", "overlayhide object=C_Films+zz return p()\n",
                              "overlayhide object=C_Films+50\n"})
         CHECK(!cryLines(line) && error.find("object=<class>+<hex>") != std::string::npos);
+    // A hold moving the view out of the character's eyes: its two functions are base lines of the code's.
+    const std::string viewBases = "base Built +code 48 8B C4 55 53\nbase Head +code 48 89 5C 24 10\n", gamesBase = "base Games 48 8B 05 ?? ?? ?? ??\n";
+    const auto viewOf = [&](const std::string& lines) { // the one hold's view
+        const auto manifest = cryLines(viewBases + lines);
+        return manifest && manifest->holds.size() == 1 ? manifest->holds[0].view : std::nullopt;
+    };
+    const auto outside = cryLines(viewBases + "hold pausewand \"Outside\" view=Built:CEye+1C head=Head:2D0 return behind({x}, {y}, {z})\n");
+    CHECK(outside && outside->holds.size() == 1 && outside->holds[0].pausewand && outside->holds[0].lua == "return behind({x}, {y}, {z})");
+    const auto bare = viewOf("hold Outside view=Built:CEye+1C head=Head:2D0 return b()\n");
+    CHECK(bare && bare->built == "Built" && bare->camera.name == "CEye" && bare->camera.offset == 0x1C && bare->headShown == "Head" &&
+          bare->headHidden == 0x2D0 && !bare->eyes && !bare->aiming);
+    const auto games = viewOf(gamesBase + "hold Outside view=Built:CEye+1C head=Head:2D0 eyes=Games,30,4C aim=7B0 return b()\n");
+    CHECK(games && games->eyes && games->eyes->base == "Games" && (games->eyes->hops == std::vector<std::uint32_t>{0x30, 0x4C}) && games->aiming == 0x7B0u);
+    const auto aims = viewOf("hold Outside view=Built:CEye+1C head=Head:2D0 aim=7B0 return b()\n");
+    CHECK(aims && !aims->eyes && aims->aiming == 0x7B0u);
+    for (const char* line : {"hold Outside view=Built:CEye+1C return b()\n", "hold Outside view=Built:CEye+1C aim=7B0 return b()\n",
+                             "hold Outside view=Built:CEye+1C head=Head:2D0 aim=zz return b()\n", "hold Outside view=Built:CEye head=Head:2D0 return b()\n",
+                             "hold Outside view=CEye+1C head=Head:2D0 return b()\n", "hold Outside view=Built:CEye+1C head=Head:zz return b()\n",
+                             "hold Outside view=Built:CEye+1C head=Head:2D0 +owned return b()\n", "hold Outside view=Built:CEye+1C head=Head:2D0 near=3 return b()\n",
+                             "hold Outside view=Built:CEye+1C head=Head:2D0 eyes=Games,zz return b()\n",
+                             "hold Outside view=Built:CEye+1C head=Head:2D0 eyes=+4C return b()\n"})
+        CHECK(!cryLines(viewBases + line) && error.find("view=<base>:<class>+<hex>") != std::string::npos);
+    CHECK(!cryLines("hold Outside view=Built:CEye+1C head=Head:2D0 return b()\n") && error.find("no base line named Built") != std::string::npos);
+    CHECK(!cryLines(viewBases + "hold Outside view=Built:CEye+1C head=Head:2D0 eyes=Gone,4C return b()\n") && error.find("no base line named Gone") != std::string::npos);
+    CHECK(!cryLines(viewBases + "hold A view=Built:CEye+1C head=Head:2D0 return b()\nhold B view=Built:CEye+1C head=Head:2D0 return b()\n") &&
+          error.find("one hold line with view=") != std::string::npos);
+    const auto pageChoice = cryLines("choice pausewand Far factors=1,2 +lua far({factor})\nchoice Near factors=1,2 +lua near({factor})\n");
+    CHECK(pageChoice && pageChoice->paramMultipliers.size() == 2 && pageChoice->paramMultipliers[0].pausewand &&
+          pageChoice->paramMultipliers[0].label == "Far" && !pageChoice->paramMultipliers[1].pausewand);
     // A hold on the menu's own page.
     const auto held = cryLines("hold pausewand \"No bars\" bars()\nhold Health heal()\n");
     CHECK(held && held->holds.size() == 2 && held->holds[0].pausewand && held->holds[0].label == "No bars" && held->holds[0].lua == "bars()" &&
@@ -7397,6 +7448,54 @@ void actionChoices()
         CHECK(!xm::parseDrawn(wrong));
 }
 
+// The view behind the character (modules/common/third_person.hpp): where it goes for what a game's line answers.
+void thirdPerson()
+{
+    namespace view = xm::modules::thirdperson;
+    const auto near = [](float a, float b) { return std::abs(a - b) < 0.001f; };
+    const auto read = view::offsetOf("3.8 0.4 -0.2 12");
+    CHECK(read && near(read->back, 3.8f) && near(read->right, 0.4f) && near(read->up, -0.2f) && near(read->ahead, 12));
+    for (const char* wrong : {"", "1 2 3", "1 2 3 4 5", "1 2 x 4", "1 2 3 0", "1 2 3 -4", "nan 0 0 1", "inf 0 0 1"})
+        CHECK(!view::offsetOf(wrong));
+    CHECK(view::offsetOf("1 2 3 0.5") && near(view::Offset{.back = 2, .right = -1, .up = 2}.length(), 3));
+
+    // Looking along y from (10, 20, 2): two metres back and one to the right, turned to the point four metres ahead.
+    const view::Matrix eyes{1, 0, 0, 10, 0, 1, 0, 20, 0, 0, 1, 2};
+    const auto there = view::moved(eyes, {.back = 2, .right = 1, .up = 0.5f, .ahead = 4});
+    const auto place = view::column(there, view::kPlace), look = view::column(there, view::kAhead), side = view::column(there, view::kRight);
+    CHECK(near(place[0], 11) && near(place[1], 18) && near(place[2], 2.5f));
+    const float away = std::sqrt(1 + 36 + 0.25f);
+    CHECK(near(look[0], -1 / away) && near(look[1], 6 / away) && near(look[2], -0.5f / away));
+    CHECK(near(view::dot(look, side), 0) && near(view::dot(side, side), 1) && std::abs(side[2]) < 0.02f); // its tilt kept, within a degree
+    const auto up = view::column(there, view::kUp);
+    CHECK(near(view::dot(up, look), 0) && near(view::dot(up, side), 0) && near(view::dot(up, up), 1) && up[2] > 0.9f);
+    CHECK(view::moved(eyes, {}) == eyes);
+
+    // In front of a wall at once, out again slowly, there in the end.
+    const view::Offset out{.back = 4}, in{.back = 1};
+    const float pulled = out.back - view::eased(out, in, 0.02f).back, let = view::eased(in, out, 0.02f).back - in.back;
+    CHECK(pulled > 2 * let && let > 0 && near(view::eased(in, out, 10).back, 4) && near(view::eased(out, in, 0).back, 4));
+    // The look turns evenly: halfway between a point ten metres ahead and one at five, the inverse of the distance is.
+    CHECK(near(view::eased({.ahead = 10}, {.ahead = 5}, view::kTurn * std::log(2.0f)).ahead, 1 / 0.15f));
+
+    // Late behind a walk, never by more than its most; there again once the character stands; none of it at the eyes.
+    view::Vector late{};
+    for (int frame = 0; frame < 100; ++frame)
+        late = view::trailed(late, {0, 0.05f, 0}, 0.01f);
+    CHECK(late[1] < -0.2f && late[1] >= -view::kMostBehind - 0.001f && near(late[0], 0));
+    CHECK(near(view::column(view::moved(eyes, out, late), view::kPlace)[1], 16 + late[1]));
+    CHECK(view::column(view::moved(eyes, {}, late), view::kPlace)[1] == 20);
+    for (int frame = 0; frame < 100; ++frame)
+        late = view::trailed(late, {}, 0.01f);
+    CHECK(near(late[1], 0));
+    const auto step = view::trailed({}, {0.1f, 0, 0.1f}, 0.05f); // a stair: softer up than along
+    CHECK(step[2] < step[0] && step[0] < 0);
+
+    // A cut from a scene to another, not a gallop's long frame (0.2 s at 13 m/s); a load's moves are cuts all the same.
+    CHECK(view::elsewhere({0, 2.1f, 0}, 0.01f) && !view::elsewhere({0, 1.9f, 0}, 0.01f));
+    CHECK(!view::elsewhere({0, 2.6f, 0}, 0.2f) && view::elsewhere({0, 4.1f, 0}, 0.2f) && view::elsewhere({0, 5.1f, 0}, 3));
+}
+
 // What every kit's pages share (modules/common/page_rows, positions, stored, work_queue), with a host standing for the
 // menu: the files players have are read and written back as they were.
 std::map<std::string, std::string> g_keptFiles;
@@ -7797,6 +7896,7 @@ int main()
     checkWordBehind();
     detourAnswers();
     detourCallAfter();
+    detourReplaceWith();
     red4Bindings();
     rowsSharingAField();
     red4Resources();
@@ -7890,6 +7990,7 @@ int main()
     bugReport();
     overlayRules();
     actionChoices();
+    thirdPerson();
     mapTileBudget();
     startPatches();
 

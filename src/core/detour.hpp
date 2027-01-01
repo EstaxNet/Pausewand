@@ -6,6 +6,7 @@
 // Detours of a game's own functions: the start of a function made a jump elsewhere, the instructions it covered moved
 // into a trampoline that jumps back. Shared by the kits (Unreal's ProcessEvent, a memory manifest's tick).
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -72,5 +73,10 @@ std::string answerFor(std::uintptr_t target, bool (*answer)());
 // what it returns (rax, all of xmm0) given back. Only for a function of at most four arguments, all in registers (it is called
 // from a frame of ours: arguments on the stack would be lost). For the process's life. "" on success, else what failed.
 std::string callAfter(std::uintptr_t target, void (*after)(void* firstArgument));
+
+// Makes `ours`, a function of the same type, run in place of the game's function at `target`, with all its arguments;
+// `original` receives what runs the game's as it was, set before `ours` can be called. For the process's life. "" on
+// success, else what failed (`original` then null).
+std::string replaceWith(std::uintptr_t target, const void* ours, std::atomic<void*>& original);
 
 } // namespace xm::detour

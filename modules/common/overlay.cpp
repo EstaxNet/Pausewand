@@ -109,12 +109,18 @@ std::optional<View> viewNow()
     return nowMs() - g_viewAt <= kViewFreshMs ? g_view : std::nullopt;
 }
 
-// Where the camera is now, standing for the character when the kit does not say where it is. Only from a view of now: an
+// The character's place as a view tells it.
+Place characterOf(const View& view)
+{
+    return view.here.value_or(std::to_array(view.place));
+}
+
+// The character's place by the view of now, when the kit does not say where they are. Only from a view of now: an
 // old one (a load, a fast travel) would put the new place's points around it.
-std::optional<Place> cameraPlace()
+std::optional<Place> placeByView()
 {
     const auto view = viewNow();
-    return view ? std::optional(std::to_array(view->place)) : std::nullopt;
+    return view ? std::optional(characterOf(*view)) : std::nullopt;
 }
 
 // The route's goal read again; reached, taken off the route.
@@ -133,7 +139,7 @@ void followGoal()
         return;
     const double within = here ? kReachedMetres : kReachedByCameraMetres;
     if (!here)
-        here = cameraPlace();
+        here = placeByView();
     if (here && std::hypot(goal->x - (*here)[0], goal->y - (*here)[1]) <= within && std::abs(goal->z - (*here)[2]) <= kReachedHeight)
         mappage::reached(*goal);
 }
@@ -143,7 +149,7 @@ void take(const Asked& asked, Look look)
 {
     const std::vector<Point> read = look.points; // the session's: a thing without a place this time is still there
     std::erase_if(look.points, std::not_fn(placed));
-    const auto centre = look.here ? look.here : cameraPlace();
+    const auto centre = look.here ? look.here : placeByView();
     const auto nearest = [&](bool Point::*kind) { // metres to the closest of a kind, -1 none
         float best = -1;
         for (const Point& point : look.points)
@@ -340,7 +346,7 @@ screen::Frame frameOf(const View& view, float width, float height, bool withPoin
 {
     screen::Frame frame;
     frame.camera = cameraOf(view, width, height);
-    std::ranges::copy(view.place, frame.centre);
+    std::ranges::copy(characterOf(view), frame.centre);
     frame.enemyMetres = fresh(g_enemyMetres);
     frame.widest = g_source.widest ? g_source.widest() : 0;
     const std::lock_guard lock(g_lock);

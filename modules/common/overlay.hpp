@@ -31,6 +31,7 @@ struct View {
     double place[3], ahead[3], up[3], fov;
     bool wide = false;
     bool leftHanded = false; // the world's axes turn the other way (screen::Camera)
+    std::optional<Place> here; // the character's place, for a view that stands away from it; none: the view's own
 };
 
 // One switch of the page: its label, its icon (chest, gem, sword, swords, leaf, bag, scales, or another word for a ring),

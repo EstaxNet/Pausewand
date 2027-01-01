@@ -9,6 +9,11 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- CryEngine kit: a switch can take the view out of the character's eyes, behind them (`hold` with `view=` and `head=`): closer in front of a wall, following softly, the crosshair still on what the character looks at; the game's own view wherever the manifest says so.
+- CryEngine kit: a `choice` can be on the Pausewand tab (`choice pausewand`).
+
 ## [0.11.4] - 2026-12-31
 
 ### Fixed

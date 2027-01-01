@@ -11,6 +11,7 @@
 #include "core/read_number.hpp"
 #include "cry/manifest.hpp"
 #include "overlay.hpp"
+#include "third_person.hpp"
 #include "world_map.hpp"
 #include "cry/pak.hpp"
 #include "../common/executable_path.hpp"
@@ -520,8 +521,9 @@ void addPlayerPage(const PwHost* host)
     addSwitches(manifest.timerHolds, g_timerHolds.get(), "Kept from running out while on, after each load too.");
     for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
         const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
-        g_multiplierRows[i].add(host, page, line.label, line.factors);
-        host->describe(page, describedOr(line.label, xm::modules::kFactorChoiceLine));
+        PwPage* const where = line.pausewand ? xm::modules::menuPage(host) : page;
+        g_multiplierRows[i].add(host, where, line.label, line.factors);
+        host->describe(where, describedOr(line.label, xm::modules::kFactorChoiceLine));
     }
 }
 
@@ -1618,7 +1620,7 @@ void hold(const xm::cry::Manifest& manifest)
     };
     static std::vector<std::string> holdErrors(manifest.holds.size()), choiceErrors(manifest.paramMultipliers.size());
     for (std::size_t i = 0; i < manifest.holds.size(); ++i)
-        if (std::atomic_ref(g_holding[i]).load())
+        if (!manifest.holds[i].view && std::atomic_ref(g_holding[i]).load()) // a view's Lua: third_person's
             run("hold " + manifest.holds[i].label, manifest.holds[i].lua, holdErrors[i]);
     for (std::size_t i = 0; i < manifest.paramMultipliers.size(); ++i) {
         const xm::cry::ParamMultiplier& line = manifest.paramMultipliers[i];
@@ -1777,6 +1779,10 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     addWorldPage(host);
     if (!g_manifest->fov.empty())
         xm::modules::fov::addRow(host);
+    if (const auto view = std::ranges::find_if(g_manifest->holds, [](const xm::cry::Line& hold) { return hold.view.has_value(); });
+        view != g_manifest->holds.end()) // from the save's first moments: nothing is drawn; the free camera has the view to itself
+        thirdperson::start(*g_manifest, *view, &g_holding[static_cast<std::size_t>(view - g_manifest->holds.begin())],
+                           {lua, [] { return g_ready.load() && g_defined.load() && !std::atomic_ref(g_freeCamera).load(); }});
     // The overlay waits for the loading's end: a first drawing before it leaves the menu invisible in one game.
     cryoverlay::start(host, *g_manifest, {lua, [] { return g_playing.load() && g_defined.load(); }, worldmap::pointsLeft,
                                           g_manifest->crosshairs.empty() ? std::function<bool()>() : [] { return g_crosshairShown.load(); },

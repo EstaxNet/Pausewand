@@ -197,6 +197,20 @@ struct Line {
     };
     std::optional<Flag> flag;
     std::optional<Loot> loot; // a hold's loot=: a line of the Auto loot page, not a switch
+    // A hold's view= and head=: while on, the game's view goes out of the character's eyes, where the Lua says, asked at
+    // each game update with the place of the game's own view, {x} {y} {z}: "back right up ahead" in metres
+    // (modules/common/third_person.hpp), or nothing for the game's own.
+    struct View {
+        std::string built;            // the base line of the function that builds a camera, its one argument
+        ObjectNumber camera;          // the class of the game's views, and where they hold their camera
+        std::string headShown;        // the base line of the function showing the character's head: character, hidden, a byte
+        std::uint32_t headHidden = 0; // in the character, what that function was last given: hidden, then the byte
+        // eyes=: the game's own view while the number (32 bits) at this place, from a base line, is not 0: what the Lua
+        // cannot tell (the minigames running).
+        std::optional<memory::Place> eyes;
+        std::optional<std::uint32_t> aiming; // aim=: and while this byte of the character is not 0, he aims
+    };
+    std::optional<View> view;
 };
 
 struct Mark : syntax::MarkSide { // +hostile is said point by point instead (its flag h)
@@ -218,6 +232,7 @@ struct ParamSwitch {
 // divided by it: a distance between two awards), the first factor, 1, giving them back.
 struct ParamMultiplier {
     std::string label;
+    bool pausewand = false; // on the menu's own page
     std::vector<float> factors;
     std::vector<std::pair<std::string, bool>> keys; // key, divided
     std::string lua; // +lua: no key, this run with {factor} four times a second while the factor is not 1

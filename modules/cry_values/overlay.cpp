@@ -5,6 +5,7 @@
 // ("x y z", then by tabs its title, flags, id and bars), the overlayhide line.
 
 #include "overlay.hpp"
+#include "third_person.hpp"
 
 #include "../common/module.hpp"
 #include "../common/overlay.hpp"
@@ -86,6 +87,7 @@ void start(const PwHost* host, const xm::cry::Manifest& manifest, Calls calls)
         std::copy(std::begin(view->ahead), std::end(view->ahead), seen.ahead);
         std::copy(std::begin(view->up), std::end(view->up), seen.up);
         seen.fov = view->fov;
+        seen.here = thirdperson::eyes(); // distances, the radar, a goal reached: the character's, not the view's behind him
         return seen;
     };
     source.placeNow = [](std::uintptr_t placeAt) -> std::optional<overlay::Place> {

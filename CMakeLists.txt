@@ -188,7 +188,7 @@ pausewand_player_module(chrome_values modules/chrome_values/chrome_values.cpp mo
 target_link_libraries(chrome_values PRIVATE xm_core xm_chrome xm_cry xm_pack) # xm_cry: its reader of zip archives, the game's .pak files
 
 # Player module for CryEngine games: the same pages, from a manifest of Lua lines (src/cry).
-pausewand_player_module(cry_values modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/cry_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
+pausewand_player_module(cry_values modules/cry_values/cry_values.cpp modules/cry_values/overlay.cpp modules/cry_values/third_person.cpp modules/cry_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(cry_values PRIVATE xm_core xm_cry xm_pack winmm) # winmm: the free camera's timer precision
 
 # The Pausewand.pak next to the built ASI, with the example module only: what host_d3d12 --asi and host_d3d11 load.

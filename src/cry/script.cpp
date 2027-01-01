@@ -669,6 +669,11 @@ std::string installIn(HMODULE module)
 
 } // namespace
 
+std::uintptr_t classTable(const std::string& name)
+{
+    return tableOfClass(name);
+}
+
 std::string install(const char* module)
 {
     static std::mutex installing;

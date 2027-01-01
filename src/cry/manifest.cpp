@@ -35,6 +35,52 @@ constexpr std::pair<std::string_view, std::vector<Line> Manifest::*> kRowKeys[] 
     {"hold", &Manifest::holds}, {"show", &Manifest::shows}, {"level", &Manifest::levels},
 };
 
+// An offset in hexadecimal, with or without its 0x.
+bool hex(std::string_view text, std::uint32_t& out)
+{
+    if (text.starts_with("0x"))
+        text.remove_prefix(2);
+    return readNumber(text, out, 16);
+}
+
+// "<class>+<hex>"; none when it does not read.
+std::optional<ObjectNumber> objectNumberOf(std::string_view place)
+{
+    const std::size_t plus = place.find('+');
+    ObjectNumber read;
+    if (plus == std::string_view::npos || plus == 0 || !hex(place.substr(plus + 1), read.offset))
+        return std::nullopt;
+    read.name = place.substr(0, plus);
+    return read;
+}
+
+// A hold's view=<base>:<class>+<hex>, head=<base>:<hex> and maybe eyes=<base>,<hex>... and aim=<hex>, into `hold`; false
+// when they do not read.
+bool viewRead(const syntax::Row& row, Line& hold)
+{
+    Line::View view;
+    std::string camera, hidden;
+    std::string unknown;
+    if (!syntax::onlyKnown(row, {"view", "head", "eyes", "aim"}, {}, unknown) || !syntax::halves(row.option("view"), view.built, camera) ||
+        !syntax::halves(row.option("head"), view.headShown, hidden) || !hex(hidden, view.headHidden))
+        return false;
+    const auto object = objectNumberOf(camera);
+    if (!object)
+        return false;
+    view.camera = *object;
+    if (row.options.contains("eyes")) {
+        std::string place = row.option("eyes");
+        std::ranges::replace(place, ',', ' ');
+        view.eyes = memory::placeOf(syntax::wordsOf(place));
+        if (!view.eyes)
+            return false;
+    }
+    if (row.options.contains("aim") && !hex(row.option("aim"), view.aiming.emplace()))
+        return false;
+    hold.view = std::move(view);
+    return true;
+}
+
 // A hold's loot= options and its two Luas, into `hold`; false when they do not go together. Without loot=, none is there.
 bool lootRead(const syntax::Row& row, bool pausewand, Line& hold)
 {
@@ -107,14 +153,6 @@ std::optional<WorldMap> worldMapOf(const std::string& rest)
     return map;
 }
 
-// An offset in hexadecimal, with or without its 0x.
-bool hex(std::string_view text, std::uint32_t& out)
-{
-    if (text.starts_with("0x"))
-        text.remove_prefix(2);
-    return readNumber(text, out, 16);
-}
-
 // A switch +object's payload, "<class> <hex>=<n>"; none when it does not read.
 std::optional<Line::Object> objectOf(const std::string& payload)
 {
@@ -147,11 +185,9 @@ bool takeHidingObject(std::string& payload, std::optional<ObjectNumber>& object)
     std::string place;
     words >> place;
     std::string lua = restOf(words);
-    const std::size_t plus = place.find('+');
-    ObjectNumber read;
-    if (plus == std::string::npos || plus == 0 || lua.empty() || !hex(std::string_view(place).substr(plus + 1), read.offset))
+    auto read = objectNumberOf(place);
+    if (!read || lua.empty())
         return false;
-    read.name = place.substr(0, plus);
     object = std::move(read);
     payload = std::move(lua);
     return true;
@@ -175,6 +211,16 @@ std::optional<Line::Flag> takeFlag(std::string& payload)
     return flag;
 }
 
+// The base line a view names that is not among `bases`, as the error says it; "" when all are there. Its two functions are
+// lines of the code's (+code).
+std::string missingBase(const Line::View& view, const std::vector<memory::Base>& bases)
+{
+    for (const std::string& name : {view.built, view.headShown})
+        if (const auto base = std::ranges::find(bases, name, &memory::Base::name); base == bases.end() || !base->code)
+            return name + " with +code";
+    return view.eyes && !std::ranges::contains(bases, view.eyes->base, &memory::Base::name) ? view.eyes->base : "";
+}
+
 // What lines say together that they cannot: "" when nothing.
 std::string crossLineError(const Manifest& manifest)
 {
@@ -193,6 +239,12 @@ std::string crossLineError(const Manifest& manifest)
             if (!manifest.mapPins || !manifest.mapPins->states || manifest.position.empty() ||
                 !std::ranges::contains(manifest.mapPins->kinds, pin, &syntax::PinKind::label))
                 return "mark ... pins " + pin + ": needs the map states and position lines, and a map pin line of that label";
+    for (const Line& hold : manifest.holds)
+        if (hold.view)
+            if (const std::string missing = missingBase(*hold.view, manifest.startPatches.bases); !missing.empty())
+                return "hold " + hold.label + ": no base line named " + missing;
+    if (std::ranges::count_if(manifest.holds, [](const Line& hold) { return hold.view.has_value(); }) > 1)
+        return "one hold line with view= at most";
     if (manifest.catalog.empty() && std::ranges::any_of(manifest.holds, [](const Line& hold) { return hold.loot.has_value(); }))
         return "a hold line with loot= needs the inventory's lines: the catalog tells the items' types, values and weights";
     if (!manifest.crosshairs.empty() && manifest.marks.empty())
@@ -307,15 +359,16 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         } else if (rows) {
             std::string_view words = rest;
             const bool isHold = key == "hold", pausewand = isHold && syntax::takeMenuPage(words);
-            const auto row = isHold ? syntax::row(words, syntax::Pages::Player, {"near", "loot", "types", "grades", "combat", "full", "load", "limit"}, {"owned", "quest"}, why)
+            const auto row = isHold ? syntax::row(words, syntax::Pages::Player, {"near", "loot", "types", "grades", "combat", "full", "load", "limit", "view", "head", "eyes", "aim"}, {"owned", "quest"}, why)
                                     : syntax::row(words, syntax::Pages::Player, {}, {}, why);
             Line made;
-            if (!row || (isHold && !lootRead(*row, pausewand, made)))
-                return said(isHold ? "hold [pausewand] <label> <Lua>, or hold <label> near=<metres> loot=<ground|bodies|plants|chests> [+owned] [+quest] "
+            if (!row || (isHold && !(row->options.contains("view") ? viewRead(*row, made) : lootRead(*row, pausewand, made))))
+                return said(isHold ? "hold [pausewand] <label> [view=<base>:<class>+<hex> head=<base>:<hex> [eyes=<base>,<hex>,...] [aim=<hex>]] <Lua>, or hold <label> near=<metres> loot=<ground|bodies|plants|chests> [+owned] [+quest] "
                                      "[types=<group>,...] [grades=<name>,...] [combat=<Lua>] [full=<Lua>] <Lua with {range}> / <Lua with {items}>"
                                    : key + " <label> <Lua>");
             rows->push_back({row->label, row->quoted, made.loot ? made.lua : row->payload, false, pausewand});
             rows->back().loot = std::move(made.loot);
+            rows->back().view = std::move(made.view);
         } else if (key == "button") {
             // +console: one of the game's console commands rather than Lua, on the World page; +place: its Lua gives where
             // the character goes.
@@ -404,12 +457,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.timerHolds.push_back(std::move(*hold));
         } else if (key == "choice") {
             // choice <label> factors=<factors> <key>|/<key>...: the engine's RPG parameters multiplied; +lua, a Lua run.
-            constexpr const char* usage = "choice <label> factors=<1,2,...> <key>|/<key>...  or  ... +lua <Lua with {factor}>";
+            constexpr const char* usage = "choice [pausewand] <label> factors=<1,2,...> <key>|/<key>...  or  ... +lua <Lua with {factor}>";
             std::string optionError;
-            const auto row = syntax::row(rest, syntax::Pages::Player, optionError);
+            std::string_view words = rest;
+            const bool pausewand = syntax::takeMenuPage(words);
+            const auto row = syntax::row(words, syntax::Pages::Player, optionError);
             if (!row || !syntax::onlyKnown(*row, {"factors"}, {"lua"}, optionError))
                 return bad(usage);
-            ParamMultiplier multiplier{.label = row->label};
+            ParamMultiplier multiplier{.label = row->label, .pausewand = pausewand};
             if (const auto factors = syntax::factorsDownToZero(row->option("factors")))
                 multiplier.factors = *factors;
             if (row->flags.contains("lua")) {
@@ -419,8 +474,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 manifest.paramMultipliers.push_back(std::move(multiplier));
                 continue;
             }
-            std::istringstream words(row->payload);
-            for (std::string word; words >> word;) {
+            std::istringstream keys(row->payload);
+            for (std::string word; keys >> word;) {
                 const bool divided = word.starts_with('/');
                 if (divided)
                     word.erase(0, 1);

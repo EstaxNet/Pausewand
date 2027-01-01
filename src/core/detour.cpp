@@ -408,4 +408,17 @@ std::string callAfter(std::uintptr_t target, void (*after)(void* firstArgument))
     return failed;
 }
 
+std::string replaceWith(std::uintptr_t target, const void* ours, std::atomic<void*>& original)
+{
+    std::string failed = detourThrough(target, [&](std::uint8_t* stub, std::uintptr_t trampoline) {
+        original = reinterpret_cast<void*>(trampoline);
+        StubWriter writer{stub};
+        writer.put(kJumpAbsolute, sizeof(kJumpAbsolute));
+        writer.address(reinterpret_cast<std::uintptr_t>(ours));
+    });
+    if (!failed.empty())
+        original = nullptr; // freed with its stub
+    return failed;
+}
+
 } // namespace xm::detour

@@ -68,6 +68,10 @@ float* rpgParam(std::string_view name);
 // moment), the number written on the main one, at the next script update.
 std::string holdObject(const std::string& name, std::size_t offset, std::optional<std::uint64_t> value);
 
+// The virtual table of class `name`, by its RTTI name without its marks: what an object of it starts with. 0 when none, or
+// before install.
+std::uintptr_t classTable(const std::string& name);
+
 // Whether the number (64 bits) at `offset` of the engine's one object of class `name`, which its library keeps a pointer
 // to (a player of films), is not 0: what the object holds just now. None while there is no such object, or several. From
 // one thread only: where the pointer lies is kept, searched again every few seconds while no object is there.
