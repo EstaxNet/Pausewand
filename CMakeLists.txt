@@ -174,7 +174,7 @@ target_include_directories(xm_memory PUBLIC src)
 target_link_libraries(xm_memory PUBLIC xm_core)
 
 # Player module for games read through their memory: the Player page, from a memory manifest.
-pausewand_player_module(memory_values modules/memory_values/memory_values.cpp modules/memory_values/game.cpp modules/memory_values/catalog.cpp modules/memory_values/auto_loot.cpp modules/memory_values/marks.cpp modules/memory_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/memory_values/free_camera.cpp modules/memory_values/packed.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
+pausewand_player_module(memory_values modules/memory_values/memory_values.cpp modules/memory_values/game.cpp modules/memory_values/catalog.cpp modules/memory_values/auto_loot.cpp modules/memory_values/marks.cpp modules/memory_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/memory_values/free_camera.cpp modules/memory_values/first_person.cpp modules/memory_values/packed.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(memory_values PRIVATE xm_core xm_memory xm_pack xm_cry) # xm_cry: its decoder of pixels, for the pictures
 
 # Chrome Engine kit: the functions the engine's library exports, called on the game's thread, and its manifests (src/chrome).

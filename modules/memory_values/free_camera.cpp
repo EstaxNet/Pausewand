@@ -24,10 +24,7 @@ namespace {
 using namespace game;
 namespace freecam = xm::modules::freecam; // the pace and speed every kit's free camera shares
 
-constexpr std::size_t kFloats = 16;        // the matrix: right, up, forward and place, four floats each
-constexpr std::size_t kPlaceRow = 12;      // the place's first float
-constexpr std::size_t kRightRow = 0, kForwardRow = 8;
-constexpr std::size_t kInputFloats = 4;          // the movement input: left, (unused), back, (unused)
+constexpr std::size_t kInputFloats = 4;         // the movement input: left, (unused), back, (unused)
 constexpr std::size_t kLeftAt = 0, kBackAt = 2; // the movement input's floats: left, back (each -1 to 1)
 
 constexpr std::size_t kAxes = 3;          // a place's floats
@@ -45,17 +42,11 @@ void publish(const float (&place)[kAxes])
 
 const xm::memory::FreeCamera& line() { return *g_manifest->freeCamera; }
 
-// A camera's matrix at the camera line's offset from that place; none unread or not numbers (a loading screen).
-std::optional<std::uintptr_t> matrixAt(const xm::memory::Place& place)
+// The matrix of the game's own camera now; none in a loading screen.
+std::optional<Matrix> gamesMatrix()
 {
-    const auto at = addressOf(place);
-    return at ? std::optional(*at + g_manifest->camera->matrix) : std::nullopt;
-}
-
-bool readMatrix(const xm::memory::Place& place, float (&matrix)[kFloats])
-{
-    const auto at = matrixAt(place);
-    return at && readBytes(*at, matrix, sizeof matrix) && std::ranges::all_of(matrix, [](float v) { return std::isfinite(v); });
+    const auto camera = addressOf(g_manifest->camera->place);
+    return camera ? matrixOf(*camera) : std::nullopt;
 }
 
 // What the freecameraactions line's bits ask now (the player's jump, crouch and run keys, as the game reads them).
@@ -100,7 +91,7 @@ void giveBack(std::vector<std::optional<std::uint32_t>>& own)
 
 // The place moved for `seconds` as the game's movement input and action requests say, along the game camera `game`'s
 // view; false when the input cannot be read (the place left as it is).
-bool moveAlongView(float (&place)[kAxes], const float (&game)[kFloats], float seconds)
+bool moveAlongView(float (&place)[kAxes], const Matrix& game, float seconds)
 {
     float input[kInputFloats] = {};
     const auto moveAt = addressOf(line().move);
@@ -110,7 +101,7 @@ bool moveAlongView(float (&place)[kAxes], const float (&game)[kFloats], float se
     const float forward = -input[kBackAt], right = -input[kLeftAt];
     const float step = (asked.fast ? freecam::kFastSpeed : freecam::kSpeed) * seconds;
     for (std::size_t i = 0; i < kAxes; ++i)
-        place[i] += (game[kForwardRow + i] * forward + game[kRightRow + i] * right) * step;
+        place[i] += (game.at[Matrix::kForwardRow + i] * forward + game.at[Matrix::kRightRow + i] * right) * step;
     place[g_manifest->camera->yUp ? 1 : 2] += (float(asked.up) - float(asked.down)) * step; // straight up or down
     return true;
 }
@@ -128,7 +119,6 @@ void drive()
     for (;;) {
         const float seconds = frames.next();
         const bool wanted = std::atomic_ref(g_on).load();
-        float game[kFloats];
         if (wanted != g_active) {
             if (!wanted) {
                 giveBack(own);
@@ -136,9 +126,10 @@ void drive()
                 say("free camera: off");
                 continue;
             }
-            if (!readMatrix(g_manifest->camera->place, game))
+            const auto first = gamesMatrix();
+            if (!first)
                 continue; // no camera yet (a load): tried again at the next frame
-            std::copy_n(game + kPlaceRow, kAxes, place);
+            std::copy_n(first->at + Matrix::kPlaceRow, kAxes, place);
             publish(place);
             g_active = true;
             say("free camera: on");
@@ -146,8 +137,8 @@ void drive()
         if (!g_active)
             continue;
         const bool held = hold(own);
-        const bool seen = readMatrix(g_manifest->camera->place, game);
-        gone = held && seen ? 0 : gone + 1;
+        auto game = gamesMatrix();
+        gone = held && game ? 0 : gone + 1;
         if (gone >= kGoneFrames) {
             gone = 0;
             giveBack(own);
@@ -157,14 +148,14 @@ void drive()
             g_host->notify(xm::tr(freecam::kTakenBack));
             continue;
         }
-        if (!seen)
+        if (!game)
             continue;
         const auto window = static_cast<HWND>(g_host->window());
-        if (!g_host->menuOpen() && xm::gameInFront(window) && moveAlongView(place, game, seconds))
+        if (!g_host->menuOpen() && xm::gameInFront(window) && moveAlongView(place, *game, seconds))
             publish(place);
-        std::copy_n(place, kAxes, game + kPlaceRow);
-        if (const auto view = matrixAt(line().view))
-            writeBytes(*view, game, sizeof game);
+        std::copy_n(place, kAxes, game->at + Matrix::kPlaceRow);
+        if (const auto view = addressOf(line().view))
+            writeBytes(*view + g_manifest->camera->matrix, game->at, sizeof game->at);
     }
 }
 
@@ -175,6 +166,8 @@ bool holds(std::uintptr_t address)
     return g_manifest->freeCamera && g_active &&
            std::ranges::any_of(line().holds, [&](const xm::memory::FreeCamera::Held& held) { return addressOf(held.place) == address; });
 }
+
+bool isOn() { return g_active; }
 
 void placeInto(float* place)
 {

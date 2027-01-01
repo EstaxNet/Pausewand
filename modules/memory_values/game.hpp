@@ -82,9 +82,28 @@ inline bool holds(const std::vector<xm::memory::ItemFilter>& filters, std::uint6
 void makeBases();
 void findAllBases(const std::function<void()>& meanwhile); // `meanwhile` at each look that leaves one missing
 std::uintptr_t baseNamed(const std::string& name);
+
+inline constexpr const char* kNoSignature = "its signature was not found"; // why a +code base has no address
+
+// The function of a +code base detoured by `detour` (its address in, "" or why not out); "" or why it is not.
+template <typename Detour>
+std::string detourNamed(const std::string& name, Detour detour)
+{
+    const std::uintptr_t code = baseNamed(name);
+    return code ? detour(code) : kNoSignature;
+}
+
 std::optional<std::uintptr_t> addressOf(const xm::memory::Place& place);
 std::optional<std::uint32_t> valueAt(const xm::memory::Place& place, xm::memory::Kind kind);
 bool setValue(const xm::memory::Place& place, xm::memory::Kind kind, std::uint32_t value);
+
+// A camera's matrix as the game keeps it: four rows of four floats.
+struct Matrix {
+    static constexpr std::size_t kFloats = 16, kRightRow = 0, kUpRow = 4, kForwardRow = 8, kPlaceRow = 12; // the rows, in floats
+    alignas(16) float at[kFloats] = {}; // aligned as the game's own functions want it
+};
+// The matrix of that camera, where the camera line says; none unread, or no numbers (a loading screen).
+std::optional<Matrix> matrixOf(std::uintptr_t camera);
 
 // A text file's texts by id (FMG, from the messages line's table), none when unread.
 using Texts = std::map<std::int32_t, std::u16string>;                  // a text file's texts by id

@@ -3,6 +3,7 @@
 
 #include "marks.hpp"
 
+#include "first_person.hpp"
 #include "free_camera.hpp"
 #include "game.hpp"
 #include "core/i18n.hpp"
@@ -42,11 +43,9 @@ void toPage(const float* game, double* page)
     page[2] = yUp ? game[1] : game[2];
 }
 
-// The camera as the game keeps it: its matrix (right, up, forward, place: four rows of four floats) and vertical field
-// of view in radians.
+// The camera as the game keeps it: its matrix and vertical field of view in radians.
 struct GameCamera {
-    static constexpr std::size_t kFloats = 16, kUpRow = 4, kForwardRow = 8, kPlaceRow = 12; // the rows, in floats
-    float matrix[kFloats] = {};
+    Matrix matrix;
     float fov = 0;
 };
 
@@ -55,11 +54,13 @@ std::optional<GameCamera> readCamera()
 {
     const xm::memory::Camera& line = *g_manifest->camera;
     const auto at = addressOf(line.place);
-    GameCamera camera;
-    if (!at || !readBytes(*at + line.matrix, camera.matrix, sizeof(camera.matrix)) || !readBytes(*at + line.fov, &camera.fov, sizeof(camera.fov)) ||
-        !std::ranges::all_of(camera.matrix, [](float value) { return std::isfinite(value); }) || !(camera.fov > 0) || !std::isfinite(camera.fov))
+    const auto matrix = at ? matrixOf(*at) : std::nullopt;
+    const auto fov = matrix ? readAs<float>(*at + line.fov) : std::nullopt;
+    if (!fov || !(*fov > 0) || !std::isfinite(*fov))
         return std::nullopt;
-    freecamera::placeInto(camera.matrix + GameCamera::kPlaceRow); // the view shown, while the free camera is on
+    GameCamera camera{*matrix, *fov};
+    firstperson::placeInto(camera.matrix.at + Matrix::kPlaceRow); // the view shown, while it is from the eyes
+    freecamera::placeInto(camera.matrix.at + Matrix::kPlaceRow);  // and while the free camera is on
     return camera;
 }
 
@@ -73,9 +74,9 @@ std::optional<overlay::View> view(std::string& error)
         return std::nullopt;
     }
     overlay::View out{};
-    toPage(camera->matrix + GameCamera::kPlaceRow, out.place);
-    toPage(camera->matrix + GameCamera::kForwardRow, out.ahead);
-    toPage(camera->matrix + GameCamera::kUpRow, out.up);
+    toPage(camera->matrix.at + Matrix::kPlaceRow, out.place);
+    toPage(camera->matrix.at + Matrix::kForwardRow, out.ahead);
+    toPage(camera->matrix.at + Matrix::kUpRow, out.up);
     out.fov = camera->fov;
     return out;
 }
@@ -726,7 +727,7 @@ bool points(std::size_t line, double range, int, std::vector<overlay::Point>& fo
         return false;
     }
     double eye[kAxes];
-    toPage(camera->matrix + GameCamera::kPlaceRow, eye);
+    toPage(camera->matrix.at + Matrix::kPlaceRow, eye);
     if (mark.objects())
         return assetPoints(line, range, eye, found, error);
     const auto list = entries(mark);

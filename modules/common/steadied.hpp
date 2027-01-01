@@ -13,6 +13,8 @@
 
 namespace xm::modules {
 
+inline constexpr double kCmPerMetre = 100; // an eyes= option is in centimetres, some games in metres
+
 // The head's place around the character, its swing softened: the character's own place, which moves evenly, is not. One per
 // view, asked once a picture, always on the same thread.
 class Steadied {

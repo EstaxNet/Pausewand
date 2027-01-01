@@ -86,8 +86,8 @@ void atTheEyes(xm::red3::PlayerCamera& camera)
         return;
     g_yaw = camera.yaw;
     const double pitch = camera.pitch * kRadiansPerDegree, yaw = camera.yaw * kRadiansPerDegree;
-    const double ahead = g_manifest->eyes->ahead / 100 + kPastTheBack * (1 - std::cos((camera.yaw - *faces) * kRadiansPerDegree)) / 2;
-    const double up = g_manifest->eyes->up / 100;
+    const double ahead = g_manifest->eyes->ahead / xm::modules::kCmPerMetre + kPastTheBack * (1 - std::cos((camera.yaw - *faces) * kRadiansPerDegree)) / 2;
+    const double up = g_manifest->eyes->up / xm::modules::kCmPerMetre;
     static xm::modules::Steadied steadied(kCut); // the game's thread only
     Three eyes = steadied.at(skull, actor);
     eyes[0] += -std::sin(yaw) * (std::cos(pitch) * ahead - std::sin(pitch) * up);

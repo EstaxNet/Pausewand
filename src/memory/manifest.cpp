@@ -1063,6 +1063,136 @@ std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::str
     return hold;
 }
 
+constexpr std::string_view kEyesUsage =
+    "hold pausewand <label> shown=<function>,<hex> eyes=<function>,<n>,<cm ahead>,<cm up> [hide=<hex>,<hex>,<hex>,<hex>:<n>,...] "
+    "[masks=<hex>,<hex>:<bit>,...] [turn=<function>,<hex>,<function>,<hex> [free=<hex>,...:<hex>[/<hex>,...:<hex>]...]] "
+    "[follow=<function>,<hex>,<hex>,<hex>,<hex>] [fades=<function>] <place>, once";
+
+// The hexadecimal numbers between a text's commas, as many as `count`; none otherwise.
+std::optional<std::vector<std::uint32_t>> hexes(std::string_view text, std::size_t count)
+{
+    const auto numbers = hopsOf(text);
+    return numbers && numbers->hops.size() == count ? std::optional(numbers->hops) : std::nullopt;
+}
+
+// The turn= option and its free= one, "<hex>,...:<hex>" between slashes; none when one does not read.
+std::optional<Eyes::Turn> turnOf(const syntax::Row& row)
+{
+    const std::string text = row.option("turn"), free = row.option("free");
+    const auto names = syntax::commaParts(text);
+    const auto locked = names && names->size() == 4 ? wholeNumber<std::uint32_t>((*names)[1], 16) : std::nullopt;
+    const auto at = locked ? wholeNumber<std::uint32_t>((*names)[3], 16) : std::nullopt;
+    if (!at)
+        return std::nullopt;
+    Eyes::Turn turn{.targets = std::string((*names)[0]), .locked = *locked, .face = std::string((*names)[2]), .at = *at};
+    if (free.empty())
+        return turn;
+    for (const auto& piece : free | std::views::split('/')) {
+        const auto parts = splitAt(std::string(piece.begin(), piece.end()), ':');
+        const auto hops = parts ? hopsOf(parts->first) : std::nullopt;
+        const auto value = parts ? wholeNumber<std::uint8_t>(parts->second, 16) : std::nullopt;
+        if (!hops || !value)
+            return std::nullopt;
+        turn.free.emplace_back(hops->hops, *value);
+    }
+    return turn;
+}
+
+// The follow= option; none when it does not read.
+std::optional<Eyes::Follow> followOf(const std::string& text)
+{
+    const auto halves = splitAt(text, ',');
+    const auto at = halves ? hexes(halves->second, 4) : std::nullopt;
+    return at ? std::optional(Eyes::Follow{halves->first, (*at)[0], (*at)[1], (*at)[2], (*at)[3]}) : std::nullopt;
+}
+
+// The parts a hide= option leaves out, then the bits a masks= option sets; false when one does not read.
+bool hiddenOf(const syntax::Row& row, Eyes& eyes)
+{
+    if (const std::string hide = row.option("hide"); !hide.empty()) {
+        constexpr std::uint32_t kMostParts = 64; // a body's parts: a larger number is a typo
+        const auto halves = splitAt(hide, ':');
+        const auto way = halves ? hexes(halves->first, 4) : std::nullopt;
+        const auto parts = halves ? syntax::commaParts(halves->second) : std::nullopt;
+        if (!way || !parts)
+            return false;
+        eyes.model = (*way)[0], eyes.parts = (*way)[1], eyes.drawn = (*way)[2], eyes.flags = (*way)[3];
+        for (const std::string_view part : *parts) {
+            const auto number = wholeNumber<std::uint32_t>(part);
+            if (!number || *number >= kMostParts)
+                return false;
+            eyes.hidden.push_back(*number);
+        }
+    }
+    const std::string masks = row.option("masks");
+    const auto parts = masks.empty() ? std::nullopt : syntax::commaParts(masks);
+    const auto at = parts && parts->size() >= 2 ? wholeNumber<std::uint32_t>(parts->front(), 16) : std::nullopt;
+    if (!at)
+        return masks.empty();
+    eyes.masksAt = *at;
+    for (const std::string_view part : *parts | std::views::drop(1)) {
+        const auto halves = splitAt(std::string(part), ':');
+        const auto offset = halves ? wholeNumber<std::uint32_t>(halves->first, 16) : std::nullopt;
+        const auto bit = halves ? bitNumber(halves->second) : std::nullopt;
+        if (!offset || !bit)
+            return false;
+        eyes.masks.emplace_back(*offset, static_cast<std::uint8_t>(1u << *bit));
+    }
+    return true;
+}
+
+// A hold line of the menu's own page, `pausewand` taken off.
+std::optional<Eyes> eyesOf(std::string_view rest, std::string& why)
+{
+    constexpr double kFarthest = 50; // centimetres from the head's point: further, a typo
+    const auto row = syntax::row(rest, syntax::Pages::Player, {"shown", "eyes", "hide", "masks", "turn", "free", "follow", "fades"}, {}, why);
+    const auto character = row ? placeOf(syntax::wordsOf(row->payload)) : std::nullopt;
+    if (!character)
+        return std::nullopt;
+    Eyes eyes{.label = row->label, .character = *character, .fades = row->option("fades")};
+    const std::string shownText = row->option("shown"), eyesText = row->option("eyes"), follow = row->option("follow");
+    const auto shown = syntax::commaParts(shownText), point = syntax::commaParts(eyesText);
+    const auto shownAt = shown && shown->size() == 2 ? wholeNumber<std::uint32_t>((*shown)[1], 16) : std::nullopt;
+    const bool pointed = point && point->size() == 4;
+    const auto id = pointed ? wholeNumber<std::uint32_t>((*point)[1]) : std::nullopt;
+    const auto ahead = pointed ? wholeNumber<double>((*point)[2]) : std::nullopt, up = pointed ? wholeNumber<double>((*point)[3]) : std::nullopt;
+    if (!shownAt || !id || !ahead || !up || !(std::abs(*ahead) <= kFarthest) || !(std::abs(*up) <= kFarthest) || !hiddenOf(*row, eyes))
+        return std::nullopt;
+    eyes.shown = shown->front(), eyes.shownAt = *shownAt;
+    eyes.point = point->front(), eyes.pointId = *id, eyes.ahead = *ahead, eyes.up = *up;
+    if ((!row->option("turn").empty() || !row->option("free").empty()) && !(eyes.turn = turnOf(*row)))
+        return std::nullopt;
+    if (!follow.empty() && !(eyes.follow = followOf(follow)))
+        return std::nullopt;
+    return eyes;
+}
+
+// The game's functions an eyes line names.
+std::vector<std::string> functionsOf(const Eyes& eyes)
+{
+    std::vector<std::string> names{eyes.shown, eyes.point};
+    if (eyes.turn)
+        names.insert(names.end(), {eyes.turn->targets, eyes.turn->face});
+    if (eyes.follow)
+        names.push_back(eyes.follow->function);
+    if (!eyes.fades.empty())
+        names.push_back(eyes.fades);
+    return names;
+}
+
+// What that line needs of the others; "" when it holds.
+std::string eyesError(const Manifest& manifest)
+{
+    if (!manifest.eyes)
+        return {};
+    if (!manifest.camera || !manifest.position)
+        return "hold pausewand needs the camera and position lines (the view it starts from, the character's place)";
+    for (const std::string& name : functionsOf(*manifest.eyes))
+        if (notCode(manifest, name))
+            return std::format("hold pausewand: base {} is no function (+code)", name);
+    return {};
+}
+
 constexpr std::string_view kLootUsage =
     "hold <label> near=<metres> loot=<ground|bodies|chests> lists=<hex>,... node=<id>,<area>,<position>,<count>,<items>:<size> ready=<hex>:<bit> "
     "[chain=<before>,<after>] [quest=<group>,...] [combat=<base>,<hex>,...] <function> <manager's place>, or loot=plants part=<hex> button=<function> <function>";
@@ -1082,21 +1212,21 @@ static bool lootNode(const syntax::Row& row, Loot& loot)
 {
     const auto lists = hopsOf(row.option("lists"));
     const auto node = splitAt(row.option("node"), ':'), ready = splitAt(row.option("ready"), ':');
-    const auto fields = node ? hopsOf(node->first) : std::nullopt;
+    constexpr std::size_t kFields = 5; // id, area, position, count, items
+    const auto fields = node ? hexes(node->first, kFields) : std::nullopt;
     const auto size = node ? wholeNumber<std::uint32_t>(node->second, 16) : std::nullopt;
     const auto readyAt = ready ? wholeNumber<std::uint32_t>(ready->first, 16) : std::nullopt;
     const auto mask = ready ? bitMask(ready->second) : std::nullopt;
-    constexpr std::size_t kFields = 5; // id, area, position, count, items
-    if (!lists || !fields || fields->hops.size() != kFields || !size || *size < sizeof(std::uint32_t) || !readyAt || !mask)
+    if (!lists || !fields || !size || *size < sizeof(std::uint32_t) || !readyAt || !mask)
         return false;
     loot.lists = lists->hops;
-    loot.id = fields->hops[0], loot.area = fields->hops[1], loot.position = fields->hops[2], loot.count = fields->hops[3], loot.items = fields->hops[4];
+    loot.id = (*fields)[0], loot.area = (*fields)[1], loot.position = (*fields)[2], loot.count = (*fields)[3], loot.items = (*fields)[4];
     loot.itemSize = *size, loot.readyAt = *readyAt, loot.readyBit = *mask;
     if (const std::string chain = row.option("chain"); !chain.empty()) {
-        const auto ends = hopsOf(chain);
-        if (!ends || ends->hops.size() != 2)
+        const auto ends = hexes(chain, 2);
+        if (!ends)
             return false;
-        loot.chain = {ends->hops[0], ends->hops[1]};
+        loot.chain = {(*ends)[0], (*ends)[1]};
     }
     return true;
 }
@@ -1968,6 +2098,8 @@ std::string crossLineError(const Manifest& manifest, const std::vector<std::pair
         return loot;
     if (std::string summon = summonError(manifest); !summon.empty())
         return summon;
+    if (std::string eyes = eyesError(manifest); !eyes.empty())
+        return eyes;
     if (!manifest.worldMaps.empty() && (manifest.archives.empty() || !manifest.params || !manifest.eventFlags || !manifest.tile))
         return "worldmap needs the archives, params and eventflags lines, and an area line with tile=";
     for (const Manifest::WorldMap& map : manifest.worldMaps)
@@ -2166,6 +2298,14 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!base)
                 return bad(std::string(kBaseUsage));
             manifest.bases.push_back(std::move(*base));
+        } else if (std::string_view menuRow = rest; key == "hold" && syntax::takeMenuPage(menuRow)) {
+            auto eyes = manifest.eyes ? std::nullopt : eyesOf(menuRow, why);
+            if (!eyes)
+                return bad(std::string(kEyesUsage));
+            placeBases.emplace_back(line.number, eyes->character.base);
+            for (const std::string& name : functionsOf(*eyes))
+                placeBases.emplace_back(line.number, name);
+            manifest.eyes = std::move(eyes);
         } else if (const auto special = key == "hold" ? syntax::row(rest, syntax::Pages::PlayerOrWorld, why) : std::nullopt;
                    special && special->options.contains("near")) {
             auto loot = lootOf(*special, why);

@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <deque>
 #include <functional>
 #include <format>
@@ -173,13 +174,19 @@ bool setValue(const xm::memory::Place& place, xm::memory::Kind kind, std::uint32
     return address && writeBytes(*address, &value, xm::memory::sizeOf(kind));
 }
 
+std::optional<Matrix> matrixOf(std::uintptr_t camera)
+{
+    Matrix matrix;
+    const bool read = readBytes(camera + g_manifest->camera->matrix, matrix.at, sizeof matrix.at);
+    return read && std::ranges::all_of(matrix.at, [](float value) { return std::isfinite(value); }) ? std::optional(matrix) : std::nullopt;
+}
+
 // The tick line's function detoured, once its base is found; said in the log either way.
 void hookTick()
 {
     if (g_manifest->tick.empty())
         return;
-    const std::uintptr_t code = baseNamed(g_manifest->tick);
-    const std::string failed = code ? xm::detour::callBefore(code, onTick) : "its signature was not found";
+    const std::string failed = detourNamed(g_manifest->tick, [](std::uintptr_t code) { return xm::detour::callBefore(code, onTick); });
     if (!failed.empty()) {
         say("tick " + g_manifest->tick + " not detoured (gives run on the module's thread): " + failed);
         return;

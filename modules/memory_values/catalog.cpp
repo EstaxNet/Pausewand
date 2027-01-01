@@ -918,8 +918,7 @@ void hookSummonKeep()
     if (!g_manifest->summonKeep)
         return;
     const std::string& name = g_manifest->summonKeep->function;
-    const std::uintptr_t code = baseNamed(name);
-    const std::string failed = code ? xm::detour::callAfter(code, keepSummon) : "its signature was not found";
+    const std::string failed = detourNamed(name, [](std::uintptr_t code) { return xm::detour::callAfter(code, keepSummon); });
     say(failed.empty() ? "summonkeep " + name + " detoured" : "summonkeep " + name + " not detoured (summons not kept): " + failed);
 }
 

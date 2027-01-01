@@ -151,6 +151,8 @@
 //                                       (bosses from that health up, scaled as that row's health is to the one written:
 //                                       a mod may raise them all), through the first of those ashes the game has, summoned through the ash's summon, its row holding
 //                                       the foe's character and AI for it; the World page's switch makes them allies
+//     hold pausewand <label> shown=<function>,<hex> eyes=<function>,<n>,<cm ahead>,<cm up> [<option>...] <place>   the View
+//                                       row: the world seen from the character's eyes (see Eyes, which says each option)
 // The Overlay page (camera, characters and mark lines together): markers over the characters around the player.
 //     camera <place> matrix=<hex> fov=<hex> [widest=<w>:<h>] [+yup]   the game's camera: at matrix, four rows of four
 //                                       floats (its right, up and forward, then its place), at fov its vertical field
@@ -623,6 +625,52 @@ struct Assets {
     std::uint8_t gatheredBit = 0;
 };
 
+// hold pausewand <label> shown=<function>,<hex> eyes=<function>,<n>,<cm ahead>,<cm up>
+//     [hide=<hex>,<hex>,<hex>,<hex>:<n>,...] [masks=<hex>,<hex>:<bit>,...]
+//     [turn=<function>,<hex>,<function>,<hex> [free=<hex>,...:<hex>[/<hex>,...:<hex>]...]]
+//     [follow=<function>,<hex>,<hex>,<hex>,<hex>] [fades=<function>] <place>:
+// a game seen from behind its character seen from their eyes, once in a manifest. The functions are +code bases, their
+// arguments all in registers, run as they were.
+struct Eyes {
+    std::string label;
+    Place character; // the character itself (a place ending on 0)
+    // shown=: the function that settles the camera drawn, and where its first argument holds that camera's pointer. Its
+    // matrix where the camera line says; only a camera turned and placed as that line's is moved: another one films a scene.
+    std::string shown;
+    std::uint32_t shownAt = 0;
+    // eyes=: the function (character, matrix, point's number by address, 1) writing where a point of their skeleton is (the
+    // head's), then how far from it the eyes are, along the look and up, in centimetres.
+    std::string point;
+    std::uint32_t pointId = 0;
+    double ahead = 0, up = 0;
+    // hide=: in the character, the pointer of their model; in it, the first of its parts' pointers; in a part, the
+    // pointer of what is drawn; in that, a number whose bit 0 is set while it is; then the parts not drawn meanwhile.
+    std::uint32_t model = 0, parts = 0, drawn = 0, flags = 0;
+    std::vector<std::uint32_t> hidden;
+    // masks=: in the character, the pointer to bytes; those bits of them set meanwhile (a hood part of what the body wears).
+    std::uint32_t masksAt = 0;
+    std::vector<std::pair<std::uint32_t, std::uint8_t>> masks; // a byte's offset, a bit as a mask
+    // turn=: the function that follows the character's locked target, the byte of its first argument not 0 while they have
+    // one; the function (character, bool) that makes them face a target, and where they keep its place (four floats). With
+    // no target, they are made to face what the player looks at, while every byte of free= holds its value.
+    struct Turn {
+        std::string targets;
+        std::uint32_t locked = 0;
+        std::string face;
+        std::uint32_t at = 0;
+        std::vector<std::pair<std::vector<std::uint32_t>, std::uint8_t>> free; // free=: reached from the character
+    };
+    std::optional<Turn> turn;
+    // follow=: the function that makes the camera line's camera follow the character, that camera's pointer to what
+    // follows; in it, a byte not 0 while it trails behind, and its look's lowest and highest angles (floats, radians).
+    struct Follow {
+        std::string function;
+        std::uint32_t at = 0, trails = 0, lowest = 0, highest = 0;
+    };
+    std::optional<Follow> follow;
+    std::string fades; // fades=: the function telling whether a model near the camera fades; "no" meanwhile
+};
+
 inline constexpr std::size_t kMostTalkNumbers = 8; // a talk line's numbers, at most: the game's events take a few
 
 struct Manifest : syntax::ManifestHeader {
@@ -708,6 +756,7 @@ struct Manifest : syntax::ManifestHeader {
     std::optional<MapMarker> mapMarker; // with the first worldmap line
     std::optional<Camera> camera;         // camera line: with characters and mark lines
     std::optional<FreeCamera> freeCamera; // freecamera lines: with the camera line
+    std::optional<Eyes> eyes;             // hold pausewand line: with camera and position lines
     std::optional<Characters> characters; // characters line
     std::optional<Assets> assets;         // assets line: with +asset marks
     std::optional<EventFlags> eventFlags; // eventflags line: with +treasure marks

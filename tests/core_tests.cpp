@@ -5105,6 +5105,34 @@ static void memoryCatalog()
     CHECK(!memoryLines(killHead + "base Menus 48 8B 05 ?? ?? ?? ??\noverlayhide Menus CD\n") && error.contains("overlayhide"));
     CHECK(!memoryLines("base Menus 48 8B 05 ?? ?? ?? ??\noverlayhide Menus CD bit:1\n") && error.contains("overlayhide lines need"));
     CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50\n") && error.contains("go together"));
+    // The view from the character's eyes: on the menu's own page, its functions +code bases.
+    const std::string eyesHead = killHead + "base Settle +code 48 8B C4\nbase PointOf +code 48 8B C5\nbase Targets +code 48 8B C6\n"
+                                            "base FaceIt +code 48 8B C7\nbase Follow +code 48 8B C8\nbase SeeThrough +code 48 8B C9\n";
+    const std::string eyesLine = "hold pausewand View shown=Settle,8 eyes=PointOf,12,10,-8", hero = " World 1A4C0 0\n";
+    const auto eyes = memoryLines(eyesHead + eyesLine + " hide=300,20,18,24:0,2,14 masks=310,41:3,48:5 turn=Targets,1230,FaceIt,C0 "
+                                                        "free=120,70,18:FF/120,B0:0 follow=Follow,40,210,220,224 fades=SeeThrough" + hero);
+    using Hexes = std::vector<std::uint32_t>;
+    const std::vector<std::pair<std::uint32_t, std::uint8_t>> masked{{0x41, std::uint8_t{8}}, {0x48, std::uint8_t{32}}};
+    CHECK(eyes && eyes->holds.empty() && eyes->eyes && eyes->eyes->label == "View" && eyes->eyes->character.hops == Hexes({0x1A4C0, 0}));
+    CHECK(eyes && eyes->eyes && eyes->eyes->shown == "Settle" && eyes->eyes->shownAt == 8 && eyes->eyes->point == "PointOf" && eyes->eyes->pointId == 12 &&
+          eyes->eyes->ahead == 10 && eyes->eyes->up == -8);
+    CHECK(eyes && eyes->eyes && eyes->eyes->model == 0x300 && eyes->eyes->parts == 0x20 && eyes->eyes->drawn == 0x18 && eyes->eyes->flags == 0x24 &&
+          eyes->eyes->hidden == Hexes({0, 2, 14}) && eyes->eyes->masksAt == 0x310 &&
+          eyes->eyes->masks == masked);
+    CHECK(eyes && eyes->eyes && eyes->eyes->turn && eyes->eyes->turn->targets == "Targets" && eyes->eyes->turn->locked == 0x1230 &&
+          eyes->eyes->turn->face == "FaceIt" && eyes->eyes->turn->at == 0xC0 && eyes->eyes->turn->free.size() == 2 &&
+          eyes->eyes->turn->free[0].first == Hexes({0x120, 0x70, 0x18}) && eyes->eyes->turn->free[0].second == 0xFF && eyes->eyes->turn->free[1].second == 0);
+    CHECK(eyes && eyes->eyes && eyes->eyes->follow && eyes->eyes->follow->function == "Follow" && eyes->eyes->follow->at == 0x40 &&
+          eyes->eyes->follow->trails == 0x210 && eyes->eyes->follow->highest == 0x224 && eyes->eyes->fades == "SeeThrough");
+    CHECK(memoryLines(eyesHead + eyesLine + hero));
+    for (const char* wrong : {" hide=300,20,18:0", " hide=300,20,18,24", " hide=300,20,18,24:99", " masks=310", " masks=310,41:8", " turn=Targets,1230,FaceIt",
+                              " free=120:0", " turn=Targets,1230,FaceIt,C0 free=120", " turn=Targets,1230,FaceIt,C0 free=120:0/", " follow=Follow,40,210,220", " lag=1"})
+        CHECK(!memoryLines(eyesHead + eyesLine + wrong + hero) && error.contains("hold pausewand <label> shown="));
+    CHECK(!memoryLines(eyesHead + "hold pausewand View shown=Settle,8 eyes=PointOf,12,90,8" + hero) && error.contains("hold pausewand <label>"));
+    CHECK(!memoryLines(eyesHead + eyesLine + hero + eyesLine + hero) && error.contains("once"));
+    CHECK(!memoryLines(eyesHead + "hold pausewand View shown=World,8 eyes=PointOf,12,10,8" + hero) && error.contains("base World is no function"));
+    CHECK(!memoryLines(eyesHead + "hold pausewand View shown=Nowhere,8 eyes=PointOf,12,10,8" + hero) && error.contains("Nowhere"));
+    CHECK(!memoryLines(overlayHead + "base Settle +code 48 8B C4\nbase PointOf +code 48 8B C5\n" + eyesLine + hero) && error.contains("needs the camera and position lines"));
     CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10\n") && error.contains("camera <place>"));
     CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50 +zup\n") && error.contains("camera <place>"));
     CHECK(!memoryLines(overlayHead + "camera World 1B2A0 0 matrix=10 fov=50 near=1\n") && error.contains("camera <place>"));

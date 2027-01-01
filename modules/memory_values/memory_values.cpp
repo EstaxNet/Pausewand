@@ -54,6 +54,7 @@
 
 #include "auto_loot.hpp"
 #include "catalog.hpp"
+#include "first_person.hpp"
 #include "free_camera.hpp"
 #include "marks.hpp"
 #include "world_map.hpp"
@@ -960,6 +961,7 @@ void work()
         dropStaleGameJobs();
         catalog::pass();
         autoloot::pass();
+        firstperson::pass();
         g_menuHolds = g_host->menuOpen() && !gameAsked();
         applyHolds();
         applyHoldMaxes();
@@ -1118,6 +1120,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
                    },
                    later, factorOn});
     freecamera::start(host);
+    firstperson::start(host);
     std::thread(work).detach();
     return true;
 }

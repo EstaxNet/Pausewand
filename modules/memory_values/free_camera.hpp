@@ -20,6 +20,9 @@ void start(const PwHost* host);
 // Whether the free camera, on, holds the value at that address: another line writing there would fight its hold.
 bool holds(std::uintptr_t address);
 
+// Whether it is on: the view is its own.
+bool isOn();
+
 // While the free camera is on, its place (three floats, the game's axes) written there: the view shown is from it, the
 // game's camera's turned as it; nothing written when off.
 void placeInto(float* place);

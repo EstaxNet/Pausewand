@@ -278,8 +278,7 @@ bool canGather(const Loot& line)
 {
     static std::optional<bool> hooked; // the worker's
     if (!hooked) {
-        const std::uintptr_t code = baseNamed(line.button);
-        const std::string failed = code ? xm::detour::answerFor(code, pressed) : "its signature was not found";
+        const std::string failed = detourNamed(line.button, [](std::uintptr_t code) { return xm::detour::answerFor(code, pressed); });
         hooked = failed.empty();
         say(failed.empty() ? "auto loot: " + line.button + " detoured" : "auto loot: " + line.button + " not detoured (plants left): " + failed);
     }
