@@ -842,6 +842,8 @@ std::string addStartPatch(std::string_view key, const std::string& rest, StartPa
 std::string startPatchesError(const StartPatches& lines);
 
 std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::string& why);
+// What a hold keeps and where ("<place> byte:1"), no label yet; none, `usage` maybe completed, when it does not read.
+std::optional<Hold> heldOf(const std::string& payload, std::string& usage);
 std::optional<Show> showOf(const std::string& rest, std::string& usage, std::string& why);
 // A value read as its bits, as a show row says it.
 std::string valueText(Kind kind, std::uint32_t bits);

@@ -358,7 +358,8 @@ std::optional<Camera> cameraOf(const Player& player)
     const Object view = g_functions.view(player.level);
     if (!view)
         return std::nullopt;
-    Camera camera{vector(g_functions.viewPlace, view), vector(g_functions.viewBack, view), vector(g_functions.viewUp, view), g_functions.viewFov(view)};
+    Camera camera{vector(g_functions.viewPlace, view), vector(g_functions.viewBack, view), vector(g_functions.viewUp, view), g_functions.viewFov(view),
+                  vector(g_functions.place, player.control)};
     for (float& axis : camera.ahead)
         axis = -axis;
     return camera;
@@ -710,6 +711,17 @@ bool callWith(std::uintptr_t function, std::uintptr_t ask, const std::function<s
         why);
 }
 
+bool askView(std::uintptr_t function, bool third, std::string& why)
+{
+    return withPlayer(
+        [&](const Player& player) -> std::string {
+            constexpr bool kAsked = true; // false: a moment of the game's, which takes back what was asked after it
+            reinterpret_cast<void (*)(Object player, bool, bool)>(function)(player.object, third, kAsked);
+            return "";
+        },
+        why);
+}
+
 namespace {
 
 struct Component {
@@ -988,14 +1000,22 @@ bool killAround(const MarkLine& mark, std::size_t kill, float range, int& killed
 
 namespace {
 
-constexpr float kAhead = 3;           // metres from the view to a character summoned
+constexpr float kAhead = 3;           // metres from the player to a character summoned
+constexpr float kFarthestBehind = 6;  // a view that far behind the player at most is theirs (third person), farther a free camera
 constexpr float kClear = 0.6f;        // kept between it and a wall
-constexpr float kNearest = 1.2f;      // nearer the view, no room
+constexpr float kNearest = 1.2f;      // nearer the player, no room
 constexpr float kDeepest = 6;         // the ground looked for this far under the view
 constexpr float kAboveGround = 0.05f; // put that high over it: not caught in the floor
 
-// The ground `ahead` metres in front of the view and `side` to its right, before any wall in the way; none without room or
-// ground.
+// How far before the view the player stands, along its heading (x, z); 0 when it is no view of theirs, or from their eyes.
+float beforeView(const Camera& camera, float x, float z)
+{
+    const float before = (camera.player[0] - camera.place[0]) * x + (camera.player[2] - camera.place[2]) * z;
+    return before > 0 && before < kFarthestBehind ? before : 0;
+}
+
+// The ground kAhead metres in front of the player (of the view, a free camera's) and `side` to the right, before any wall in
+// the way; none without room or ground.
 std::optional<Vec3> groundAhead(const Player& player, const Camera& camera, float side)
 {
     const float length = std::hypot(camera.ahead[0], camera.ahead[2]);
@@ -1003,14 +1023,15 @@ std::optional<Vec3> groundAhead(const Player& player, const Camera& camera, floa
     if (length < kLeastGround)
         return std::nullopt;
     const float x = camera.ahead[0] / length, z = camera.ahead[2] / length;
-    const float reachX = x * kAhead + z * side, reachZ = z * kAhead - x * side;
+    const float toPlayer = beforeView(camera, x, z), ahead = toPlayer + kAhead;
+    const float reachX = x * ahead + z * side, reachZ = z * ahead - x * side;
     const float reach = std::hypot(reachX, reachZ);
     const float wayX = reachX / reach, wayZ = reachZ / reach;
     const Vec3& from = camera.place;
     float distance = reach;
     if (const auto wall = hit(player, from, {from[0] + wayX * (reach + kClear), from[1], from[2] + wayZ * (reach + kClear)}))
         distance = std::min(distance, std::hypot((*wall)[0] - from[0], (*wall)[2] - from[2]) - kClear);
-    if (distance < kNearest)
+    if (distance < toPlayer + kNearest)
         return std::nullopt;
     const Vec3 over{from[0] + wayX * distance, from[1], from[2] + wayZ * distance};
     return hit(player, over, {over[0], over[1] - kDeepest, over[2]});

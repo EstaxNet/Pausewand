@@ -505,6 +505,25 @@ bool readMapLine(const std::string& rest, Manifest& manifest, std::string& usage
     return aspect == "pins" && readPins(*line, manifest);
 }
 
+// A hold pausewand line, `rest` what follows its page, added to those before it; false, `why` or `usage` said, when it does not read.
+bool readView(std::string_view rest, std::optional<ViewRow>& view, std::string& usage, std::string& why)
+{
+    usage = "hold pausewand <label> [call=<function> shown=<hex>] <place> <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>, all of one label, call= on one";
+    const auto row = syntax::row(rest, syntax::Pages::Player, {"call", "shown"}, {}, why);
+    auto value = row ? memory::heldOf(row->payload, usage) : std::nullopt;
+    if (!value || (view && view->label != row->label))
+        return false;
+    ViewRow made = view.value_or(ViewRow{.label = row->label});
+    if (const std::string call = row->option("call"), shown = row->option("shown"); !call.empty() || !shown.empty()) {
+        if (call.empty() || !readNumber(shown, made.asked, 16) || !made.function.empty())
+            return false;
+        made.function = call;
+    }
+    made.values.push_back(std::move(*value));
+    view = std::move(made);
+    return true;
+}
+
 // What the lines need of each other; "" when all is there.
 std::string missing(const Manifest& manifest)
 {
@@ -522,6 +541,8 @@ std::string missing(const Manifest& manifest)
         return "map marker needs a teleport line";
     if (manifest.summoner.empty() != manifest.summons.empty())
         return "summon lines and a summoner line go together";
+    if (manifest.view && (!manifest.position || manifest.view->function.empty()))
+        return "hold pausewand needs a position line, and call= on one of its lines";
     if (!manifest.clock && std::ranges::any_of(manifest.buttons, [](const Button& button) { return button.hour.has_value(); }))
         return "a button's hour= needs a position hour= line";
     if (manifest.worldMap && (!manifest.position || manifest.teleport.empty()))
@@ -620,6 +641,13 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!base)
                 return bad(std::string(memory::kBaseUsage));
             manifest.bases.push_back(std::move(*base));
+        } else if (std::string_view menuRow = line.rest; line.kind == "hold" && syntax::takeMenuPage(menuRow)) {
+            std::string usage;
+            if (!readView(menuRow, manifest.view, usage, why))
+                return bad(usage);
+            names(manifest.view->values.back().place.base);
+            if (!manifest.view->function.empty())
+                names(manifest.view->function);
         } else if (line.kind == "hold") {
             std::string usage;
             auto hold = memory::holdOf(line.rest, usage, why);

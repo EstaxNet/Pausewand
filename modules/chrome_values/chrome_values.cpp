@@ -35,6 +35,7 @@
 #include "../common/page_rows.hpp"
 #include "../common/positions.hpp"
 #include "../common/title_state.hpp"
+#include "../common/view_row.hpp"
 #include "world_map.hpp"
 
 #include <pausewand.h>
@@ -184,6 +185,44 @@ void addMenuSwitches(const PwHost* host)
     xm::modules::addLabelSwitches(host, menu, g_manifest->patches, g_patches.get());
 }
 
+// ---- The view (hold pausewand lines): the game's own third person, asked for as its code would.
+
+std::vector<xm::modules::HeldValue<std::uint32_t>> g_viewHeld; // the worker's, one a value
+
+// Whether the third person was asked of the game; none without a character.
+std::optional<bool> outsideAsked()
+{
+    const auto player = addressOf(*g_manifest->position);
+    const auto asked = player ? xm::own_memory::readAs<std::uint8_t>(*player + g_manifest->view->asked) : std::nullopt;
+    return asked ? std::optional(*asked != 0) : std::nullopt;
+}
+
+void applyView()
+{
+    if (!g_manifest->view)
+        return;
+    const xm::chrome::ViewRow& line = *g_manifest->view;
+    const bool wanted = xm::modules::otherViewWanted();
+    const std::uintptr_t function = g_bases.named(line.function);
+    // Never chosen, a third person there is another mod's: left alone. Without the function, no way back from it.
+    if (!function || (!wanted && std::ranges::none_of(g_viewHeld, &xm::modules::HeldValue<std::uint32_t>::given)))
+        return;
+    const auto hold = [&](bool on) {
+        for (std::size_t i = 0; i < line.values.size(); ++i)
+            xm::modules::holdAt(line.values[i], g_viewHeld[i], on, addressOf);
+    };
+    const auto asked = outsideAsked();
+    if (wanted || asked.value_or(false))
+        hold(true); // before: read as the view changes, either way
+    std::string why;
+    if (asked && *asked != wanted && xm::chrome::ready()) // while the game stands still, a call would hold up the worker
+        xm::chrome::askView(function, wanted, why);
+    static std::string last; // the worker's
+    sayChanged(last, why.empty() ? "" : line.label + ": " + why);
+    if (!wanted && outsideAsked() == false)
+        hold(false); // after, a character there: without them the game changes its view no more, back neither
+}
+
 // ---- Factors (choice lines): the float there kept at the game's own times the factor chosen.
 
 struct ChoiceState {
@@ -299,6 +338,17 @@ void toPage(const xm::chrome::Vec3& game, double* page)
     page[2] = game[1];
 }
 
+// Where a mark is drawn, on the page's axes: at a character's middle, an object's place being on the ground.
+std::array<double, 3> overFeet(const xm::chrome::Vec3& game)
+{
+    constexpr double kAboveFeet = 0.9; // metres
+    std::array<double, 3> at{};
+    toPage(game, at.data());
+    at[2] += kAboveFeet;
+    return at;
+}
+
+bool g_freeCamera = false; // the menu's switch (read through atomic_ref)
 std::atomic<bool> g_gameStopped{false}; // the level's time stands still (most of the game's menus), as the last view read said
 
 std::optional<overlay::View> overlayView(std::string& error)
@@ -313,6 +363,8 @@ std::optional<overlay::View> overlayView(std::string& error)
     toPage(camera.up, view.up);
     view.fov = camera.fov * std::numbers::pi / 180;
     view.leftHanded = true;
+    if (xm::modules::otherViewWanted() && !std::atomic_ref(g_freeCamera).load())
+        view.here = overFeet(camera.player); // distances, the radar: the character's, not the view's behind them
     return view;
 }
 
@@ -332,16 +384,6 @@ std::optional<xm::chrome::Vec3> mapMarker()
     const auto at = addressOf(g_manifest->mapMarker->at);
     const auto shown = at ? xm::own_memory::readAs<std::uint8_t>(*at + g_manifest->mapMarker->shown) : std::nullopt;
     return shown.value_or(0) != 0 ? xm::own_memory::readAs<xm::chrome::Vec3>(*at) : std::nullopt;
-}
-
-// Where a mark is drawn, on the page's axes: at a character's middle, an object's place being on the ground.
-std::array<double, 3> overFeet(const xm::chrome::Vec3& game)
-{
-    constexpr double kAboveFeet = 0.9; // metres
-    std::array<double, 3> at{};
-    toPage(game, at.data());
-    at[2] += kAboveFeet;
-    return at;
 }
 
 bool overlayPoints(std::size_t line, double range, int, std::vector<overlay::Point>& points, std::string& error)
@@ -444,8 +486,6 @@ void startOverlay(const PwHost* host)
 // times a second.
 
 namespace freecam = xm::modules::freecam;
-
-bool g_freeCamera = false; // the menu's switch (read through atomic_ref)
 
 // The player's keys, from the game's own list; each one's code on the line where the list has none.
 freecam::Keys cameraKeys()
@@ -918,6 +958,7 @@ void work()
         tellTitle();
         readShown();
         applyHolds();
+        applyView();
         applyPatches();
         applyChoices();
         if (!g_catalog.read && g_catalog.refresh.due())
@@ -941,6 +982,10 @@ void addPages(const PwHost* host)
     }
     addSwitches(host, player, false);
     addMenuSwitches(host);
+    if (manifest.view) {
+        g_viewHeld.resize(manifest.view->values.size());
+        xm::modules::addViewRow(host, manifest.view->label, xm::modules::View::FirstPerson);
+    }
     g_choices = std::make_unique<ChoiceState[]>(manifest.choices.size());
     addChoices(host, player, false);
     addButtons(host, player, false);

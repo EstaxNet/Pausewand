@@ -55,10 +55,12 @@ struct Here {
 };
 bool readHere(Here& here, std::string& why);
 
-// The view: its place, where it looks and its up (unit vectors), its field of view from top to bottom in degrees.
+// The view: its place, where it looks and its up (unit vectors), its field of view from top to bottom in degrees; and where
+// the character stands.
 struct Camera {
     Vec3 place{}, ahead{}, up{};
     float fov = 0;
+    Vec3 player{};
     bool stopped = false; // the level's time stands still: one of the game's own menus is open
 };
 bool readCamera(Camera& camera, std::string& why);
@@ -90,6 +92,8 @@ bool giveItem(const std::string& id, int count, std::size_t holder, std::string&
 bool callOf(const std::function<std::uintptr_t()>& object, std::size_t offset, std::string& why);
 // The game's function at `function` given the object and `with`, once the one at `ask` (0: none), given the same, says yes.
 bool callWith(std::uintptr_t function, std::uintptr_t ask, const std::function<std::uintptr_t()>& object, std::uint32_t with, std::string& why);
+// The game's function at `function` changing the view: third person or not, as the player asks.
+bool askView(std::uintptr_t function, bool third, std::string& why);
 // The game's function at `function` called on each component of the class in the engine's pool at `pool`, but those
 // done= and open= leave out. False too when the pool holds none of that class.
 bool callOnAll(std::uintptr_t function, const std::function<std::uintptr_t()>& pool, const Each& each, std::string& why);
@@ -118,7 +122,7 @@ std::optional<Vec3> placeKept(std::uintptr_t placeAt);
 // functions of what their health lies in: how many in `killed`.
 bool killAround(const MarkLine& mark, std::size_t kill, float range, int& killed, std::string& why);
 
-// `count` of a character asked for a few metres in front of the view, side by side, on the ground found there.
+// `count` of a character asked for a few metres in front of the player (of a free camera), side by side, on the ground found there.
 bool summon(const std::string& character, int count, float spacing, std::string& why);
 
 // The game's clock set to that hour (0 to 24) of the day it is; the weather held at the engine's number, or left to the

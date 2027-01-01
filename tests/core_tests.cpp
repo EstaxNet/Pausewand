@@ -5969,6 +5969,18 @@ static void chromeManifest()
     CHECK(every && every->buttons[0].each->done == 0x2A && every->buttons[0].each->open == 0x3C);
     CHECK(every && every->buttons[0].place.hops == std::vector<std::uint32_t>({0, 8}));
     CHECK(every && every->buttons[1].each->done == 0 && every->buttons[1].each->open == 0);
+    // hold pausewand: the game's own third person, its values kept while it is chosen, one of them with what changes the view.
+    const auto outside = withHero("hold pausewand View call=Move shown=5D World 30 B8 byte:1\nhold pausewand View World 30 C8 float:2.5\nhold Free World 8 byte:1\n");
+    CHECK(outside && outside->view && outside->view->label == "View" && outside->view->function == "Move" && outside->view->asked == 0x5D);
+    CHECK(outside && outside->view->values.size() == 2 && outside->view->values[0].value == 1 && outside->view->values[1].kind == xm::memory::Kind::Float &&
+          outside->view->values[1].place.hops == std::vector<std::uint32_t>({0x30, 0xC8}) && outside->holds.size() == 1);
+    for (const char* wrong : {"call=Move World 8 byte:1", "shown=5D World 8 byte:1", "call=Move shown=x World 8 byte:1", "call=Move shown=5D World 8", "call=Move shown=5D off=1 World 8 byte:1",
+                              "call=Move shown=5D loot=on World 8 byte:1", "+menuopen World 8 byte:1", "call=Move shown=5D World 8 byte:1\nhold pausewand View call=Move shown=5D World 9 byte:1",
+                              "call=Move shown=5D World 8 byte:1\nhold pausewand Other World 9 byte:1"})
+        CHECK(!withHero("hold pausewand View " + std::string(wrong) + "\n") && error.contains("hold pausewand <label>"));
+    CHECK(!withHero("hold pausewand View World 8 byte:1\n") && error.contains("call= on one of its lines"));
+    CHECK(!chromeLines("hold pausewand View call=Move shown=5D World 8 byte:1\n") && error.contains("needs a position line"));
+    CHECK(!withHero("hold pausewand View call=Missing shown=5D World 8 byte:1\n") && error.contains("no base line named Missing"));
     const std::string code = "base Cost +code 48 8B C4 48 89\n";
     const auto free = withHero(code + "patch Free Cost+2 B0 01 C3\npatch world Free Cost 90\npatch pausewand Bars Cost 90\n");
     CHECK(free && free->patches.size() == 3 && free->patches[2].pausewand && !free->patches[2].world && !free->patches[0].pausewand);

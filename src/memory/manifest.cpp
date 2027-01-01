@@ -1028,11 +1028,9 @@ static bool goodAutoLoot(const Hold& hold)
     return known && plain && (hold.loot.empty() || hold.type.empty()) && hold.kind == (distance ? Kind::Float : Kind::Byte);
 }
 
-std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::string& why)
+std::optional<Hold> heldOf(const std::string& payload, std::string& usage)
 {
-    usage = std::format("hold [world] <label> [off=<n>] {} <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>", kPlaceUsage);
-    const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"off", "loot", "type"}, {"menuopen"}, why);
-    std::vector<std::string> words = row ? syntax::wordsOf(row->payload) : std::vector<std::string>{};
+    std::vector<std::string> words = syntax::wordsOf(payload);
     if (words.size() < 2)
         return std::nullopt;
     const std::string held = words.back();
@@ -1045,16 +1043,26 @@ std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::str
     }
     const auto value = *bits ? std::optional(std::pair{Kind::Byte, std::uint32_t{1}}) : heldValue(held);
     const auto place = value ? placeOf(words) : std::nullopt;
-    if (!place)
+    return place ? std::optional(Hold{.place = *place, .kind = value->first, .value = value->second, .bits = *bits}) : std::nullopt;
+}
+
+std::optional<Hold> holdOf(const std::string& rest, std::string& usage, std::string& why)
+{
+    usage = std::format("hold [world] <label> [off=<n>] {} <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>", kPlaceUsage);
+    const auto row = syntax::row(rest, syntax::Pages::PlayerOrWorld, {"off", "loot", "type"}, {"menuopen"}, why);
+    auto held = row ? heldOf(row->payload, usage) : std::nullopt;
+    if (!held)
         return std::nullopt;
-    const std::string offText = row->option("off");
-    const auto off = offText.empty() ? std::nullopt : bitsOfNumber(value->first, offText);
-    if (!offText.empty() && (!off || *bits)) {
-        usage += ": off= is a number as the value's, for no bit";
-        return std::nullopt;
+    Hold& hold = *held;
+    if (const std::string off = row->option("off"); !off.empty()) {
+        hold.off = bitsOfNumber(hold.kind, off);
+        if (!hold.off || hold.bits) {
+            usage += ": off= is a number as the value's, for no bit";
+            return std::nullopt;
+        }
     }
-    Hold hold{row->page == syntax::Page::World, row->label, *place, value->first, value->second, *bits, row->flags.contains("menuopen"), off,
-              row->option("loot"), row->option("type")};
+    hold.world = row->page == syntax::Page::World, hold.label = row->label, hold.menuOpen = row->flags.contains("menuopen");
+    hold.loot = row->option("loot"), hold.type = row->option("type");
     std::ranges::replace(hold.type, '_', ' ');
     if (hold.autoLoot() && !goodAutoLoot(hold)) {
         usage = std::format("hold <label> <loot=<on|ground|bodies|plants|chests>|type=<group>> {0} byte:1, or loot=distance {0} float:<metres>", kPlaceUsage);

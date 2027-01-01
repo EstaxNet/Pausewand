@@ -17,6 +17,13 @@
 //                                       there goes to (disp=1 next=5: "E8 ?? ?? ?? ??..."), or with +code the match itself
 //     hold [world] <label> [off=<n>] <place> <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>   a switch keeping that value there
 //                                       while on, as the memory kit's hold line
+//     hold pausewand <label> [call=<function> shown=<hex>] <place> <byte:<n>|int:<n>|float:<x>|bit:<n>[,<n>...]>   on the
+//                                       menu's own page, a choice between first person, the game's own, and third person,
+//                                       in a game that has one it does not offer: that value kept there while it is chosen;
+//                                       one line a value, all of one label. call=, on one of them: the base's function
+//                                       changing the view: (the player's object, third person or not, true: as the player
+//                                       asks); shown=: in the player's object, the byte where the game keeps what was asked
+//                                       (with a position line)
 //     patch [world|pausewand] <label> <base>[+<hex>] <hex byte>...   a switch writing those bytes into the game's code
 //                                       while on, as the memory kit's patch line, without its flags
 //     choice [world] <label> factors=<1,1.5,2...> [+bonus] <place>   a choice multiplying the float there, as the memory kit's
@@ -314,8 +321,17 @@ struct MapMarker {
     std::uint32_t shown = 0; // from there: the byte saying it is set
 };
 
+// The hold pausewand lines: the game's own third person.
+struct ViewRow {
+    std::string label;
+    std::string function;             // a base: what changes the view
+    std::uint32_t asked = 0;          // in the player's object: the byte saying the view asked for, 1 the third person
+    std::vector<memory::Hold> values; // kept while it is chosen: the game reads them as the view changes
+};
+
 struct Manifest : syntax::ManifestHeader {
     std::vector<memory::Base> bases;
+    std::optional<ViewRow> view;
     std::vector<memory::Hold> holds;
     std::vector<memory::CodePatch> patches;
     std::vector<memory::Multiplier> choices;
