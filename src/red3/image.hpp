@@ -34,8 +34,12 @@ std::vector<Span> sections(const Image& image, DWORD flags);
 // The first place of these bytes in the readable sections; null if none.
 const std::uint8_t* findBytes(const Image& image, std::string_view bytes);
 
-// The virtual table of a class, from its MSVC type name (".?AVCR4GameEngine@@"); null if not found.
-void** vtableOf(const Image& image, std::string_view mangled);
+// The virtual table of a class, from its MSVC type name (".?AVCR4GameEngine@@"), or the one of a base of it named the same
+// way, when it has several; null if not found.
+void** vtableOf(const Image& image, std::string_view mangled, std::string_view base = {});
+// That slot of a virtual table pointed to `ours`, for the game's life: what it held is kept by the caller first. False when
+// the table cannot be written.
+bool replaceSlot(void** table, int slot, const void* ours);
 
 // Whether that address is in the executable's code.
 bool inCode(const Image& image, const std::uint8_t* at);

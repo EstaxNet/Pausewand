@@ -268,6 +268,32 @@ std::optional<LootCalls> lootCalls(const syntax::Setting& line)
     return loot;
 }
 
+// A hold line on the menu's own page (EyesLine), after its page; none when it does not read.
+std::optional<EyesLine> eyesOf(std::string_view words, std::string& why)
+{
+    constexpr float kFurthest = 50; // cm: further from the head, no longer its eyes
+    const auto line = syntax::setting(words, why);
+    if (!line || line->words.size() != 1 || !line->flags.empty())
+        return std::nullopt;
+    for (const auto& [name, value] : line->options)
+        if (value.empty() || (name != "eyes" && name != "hide" && name != "still" && name != "turn" && name != "unless"))
+            return std::nullopt;
+    const std::vector<std::string> place = syntax::listed(*line, "eyes");
+    EyesLine eyes{.label = line->words[0], .hidden = syntax::listed(*line, "hide"), .still = line->option("still"), .filmed = syntax::listed(*line, "unless")};
+    if (place.size() != 3 || !readNumber(place[1], eyes.ahead) || !readNumber(place[2], eyes.up) || !(std::abs(eyes.ahead) <= kFurthest) ||
+        !(std::abs(eyes.up) <= kFurthest) || eyes.hidden.empty() == line->options.contains("hide") || eyes.filmed.empty() == line->options.contains("unless") ||
+        eyes.still.empty() == line->options.contains("turn"))
+        return std::nullopt;
+    eyes.bone = place[0];
+    if (!eyes.still.empty()) {
+        std::vector<ScriptCall> turn;
+        if (!parseCalls(line->option("turn"), turn) || turn.size() != 1 || !std::ranges::contains(turn[0].arguments, "{yaw}"))
+            return std::nullopt;
+        eyes.turn = std::move(turn[0]);
+    }
+    return eyes;
+}
+
 // What the lines naming things (`key`: mark, holdeach) need of the others; "" when it is all there.
 std::string missingFor(const Manifest& manifest, const MarkLine& things, const std::string& key)
 {
@@ -306,6 +332,10 @@ std::string crossLineError(const Manifest& manifest)
         if (each.source && std::ranges::any_of(manifest.callEaches, [&](const CallEach& other) { return !other.source && other.things.label == each.things.label; }))
             return "holdeach " + each.things.label + ": a line without loot= has the auto loot lines' label";
     }
+    if (manifest.eyes && manifest.position.empty())
+        return "hold pausewand needs the position line: the character whose eyes they are";
+    if (manifest.eyes && !manifest.eyes->hidden.empty() && (manifest.inventory.empty() || !manifest.items.id))
+        return "hold pausewand hide= needs the inventory line, and the items line's id= and category=";
     if (const std::string label = manifest.loot ? manifest.loot->unlimited : ""; !label.empty() &&
         std::ranges::none_of(manifest.toggles, [&](const Line& toggle) { return toggle.label == label; }))
         return "inventory unlimited=" + label + ": no switch line of the Player page has that label";
@@ -474,6 +504,11 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             if (!row || row->option("default").empty())
                 return said("amount <label> default=<amount> <command>");
             manifest.amounts.push_back({row->label, row->payload, row->option("default")});
+        } else if (std::string_view menuRow = rest; key == "hold" && syntax::takeMenuPage(menuRow)) {
+            auto eyes = manifest.eyes ? std::nullopt : eyesOf(menuRow, why);
+            if (!eyes)
+                return said("hold pausewand <label> eyes=<bone>,<cm ahead>,<cm up> [hide=<category>,...] [still=<bool property> turn=<Method>({yaw}, ...)] [unless=<flag>,...], once");
+            manifest.eyes = std::move(eyes);
         } else if (key == "hold") {
             const auto row = syntax::row(rest, syntax::Pages::Player, why);
             // One or more properties held by the same switch, each a path and its value: one entry each, its label.

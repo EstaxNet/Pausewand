@@ -147,14 +147,14 @@ pausewand_player_module(unreal_values modules/unreal_values/unreal_values.cpp mo
 target_link_libraries(unreal_values PRIVATE xm_core xm_unreal xm_cry xm_pack winmm) # xm_cry: its decoder of pixels
 
 # REDengine 3 kit: the game's console commands run on its thread, and its manifests (src/red3).
-add_library(xm_red3 STATIC src/red3/bindings.cpp src/red3/console.cpp src/red3/image.cpp src/red3/objects.cpp src/red3/manifest.cpp src/red3/files.cpp)
+add_library(xm_red3 STATIC src/red3/bindings.cpp src/red3/console.cpp src/red3/image.cpp src/red3/objects.cpp src/red3/player_camera.cpp src/red3/manifest.cpp src/red3/files.cpp)
 target_include_directories(xm_red3 SYSTEM PRIVATE ${stb_SOURCE_DIR})
 target_include_directories(xm_red3 PUBLIC src)
 target_link_libraries(xm_red3 PUBLIC xm_core xm_memory PRIVATE xm_cry) # xm_memory: the base and patch lines, read the same; xm_cry: its decoder of pixels, for the texture cache
 target_compile_definitions(xm_red3 PRIVATE NOMINMAX)
 
 # Player module for REDengine 3 games: the Player and World pages, from a manifest of console commands (src/red3).
-pausewand_player_module(red3_values modules/red3_values/red3_values.cpp modules/red3_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
+pausewand_player_module(red3_values modules/red3_values/red3_values.cpp modules/red3_values/first_person.cpp modules/red3_values/world_map.cpp modules/common/map_page.cpp modules/common/map_tiles.cpp modules/common/overlay.cpp modules/common/overlay_screen.cpp modules/common/overlay_icons.cpp modules/common/overlay_alerts.cpp)
 target_link_libraries(red3_values PRIVATE xm_core xm_red3 xm_pack)
 
 # REDengine 4 kit: the game's own functions, through the engine's registry, run on its thread (src/red4).

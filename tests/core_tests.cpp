@@ -59,6 +59,7 @@
 #include "core/text_pieces.hpp"
 #include "../modules/common/page_rows.hpp"
 #include "../modules/common/positions.hpp"
+#include "../modules/common/steadied.hpp"
 #include "../modules/common/third_person.hpp"
 #include "../modules/common/work_queue.hpp"
 #include "../modules/unreal_values/place_bytes.hpp"
@@ -6255,6 +6256,23 @@ static void red3Manifest()
     const auto red3Lines = [&](const std::string& lines) {
         return xm::red3::parseManifest("game G\nexe G.exe\nengine redengine3\n" + lines, error);
     };
+    // hold pausewand: the view at the character's eyes, on the menu's own page.
+    const std::string body = "root CR4Game\nposition player.transform\nworld activeWorld\nteleport go({x},{y},{z})\n";
+    const auto seen = red3Lines(body + "hold pausewand \"Eyes\" eyes=skull,12,-8 still=player.rests turn=\"Face(Mine, {yaw}, 0.5)\" unless=IsPosing(),inScene\n");
+    CHECK(seen && seen->eyes && seen->heldFlags.empty());
+    if (seen && seen->eyes) {
+        const auto& eyes = *seen->eyes;
+        CHECK(eyes.label == "Eyes" && eyes.bone == "skull" && eyes.ahead == 12 && eyes.up == -8 && eyes.hidden.empty() && eyes.still == "player.rests" &&
+              eyes.turn && eyes.turn->method == "Face" && eyes.turn->arguments == (std::vector<std::string>{"Mine", "{yaw}", "0.5"}) &&
+              eyes.filmed == (std::vector<std::string>{"IsPosing()", "inScene"}));
+    }
+    for (const char* wrong : {"", "eyes=skull", "eyes=skull,60,0", "eyes=skull,nan,0", "eyes=skull,1,1 hide=a,,b", "eyes=skull,1,1 still=player.rests",
+                              "eyes=skull,1,1 turn=Face({yaw})", "eyes=skull,1,1 still=player.rests turn=Face(1)", "eyes=skull,1,1 +loud",
+                              "eyes=skull,1,1 view=3", "eyes=skull,1,1 player.rests"})
+        CHECK(!red3Lines(body + "hold pausewand Eyes " + wrong + "\n") && error.contains("hold pausewand <label>"));
+    CHECK(!red3Lines(body + "hold pausewand A eyes=b,1,1\nhold pausewand B eyes=b,1,1\n") && error.contains("once"));
+    CHECK(!red3Lines("root CR4Game\nhold pausewand Eyes eyes=skull,1,1\n") && error.contains("position"));
+    CHECK(!red3Lines(body + "hold pausewand Eyes eyes=skull,1,1 hide=mask\n") && error.contains("hide="));
     // holdeach: in each object of an array, a float property kept at another, maybe only where a bool property is true.
     const auto eachesParsed = red3Lines("root CR4Game\nholdeach Potions player.effectManager.effects if isPotionEffect timeLeft=duration\n"
                                         "holdeach All player.effectManager.effects timeLeft=duration\n");
@@ -7501,6 +7519,23 @@ void actionChoices()
         CHECK(!xm::parseDrawn(wrong));
 }
 
+// The head's swing softened for a view at the eyes (modules/common/steadied.hpp).
+static void steadiedEyes()
+{
+    using Three = xm::modules::Steadied::Three;
+    xm::modules::Steadied steadied(1);
+    const auto start = std::chrono::steady_clock::now();
+    const auto later = [&](int ms) { return start + std::chrono::milliseconds(ms); };
+    CHECK(steadied.at({5, 0, 2}, {5, 0, 0}, start) == (Three{5, 0, 2}));                        // the first picture: where the head is
+    const Three swung = steadied.at({5.5, 0, 2}, {5, 0, 0}, later(10));
+    CHECK(swung[0] > 5 && swung[0] < 5.25 && swung[2] == 2);                                    // part of the way
+    CHECK(std::abs(steadied.at({5.5, 0, 2}, {5, 0, 0}, later(1010))[0] - 5.5) < 1e-6);          // there in the end
+    CHECK(std::abs(steadied.at({105.5, 0, 2}, {105, 0, 0}, later(1020))[0] - 105.5) < 1e-6);    // the character's own way, not late
+    CHECK(steadied.at({105, 0, 0.5}, {105, 0, 0}, later(1030)) == (Three{105, 0, 0.5}));        // further than the cut: at once
+    steadied.at({std::nan(""), 0, 0.5}, {105, 0, 0}, later(1040));
+    CHECK(steadied.at({105, 0, 0.5}, {105, 0, 0}, later(1050)) == (Three{105, 0, 0.5}));        // no number once: not kept
+}
+
 // The view behind the character (modules/common/third_person.hpp): where it goes for what a game's line answers.
 void thirdPerson()
 {
@@ -7940,6 +7975,7 @@ int main()
     treeOfNodes();
     lootRules();
     red3Manifest();
+    steadiedEyes();
     memoryManifest();
     memoryMapFiles();
     landing();

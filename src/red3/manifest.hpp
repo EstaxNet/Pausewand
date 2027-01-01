@@ -313,7 +313,20 @@ struct MapPins {
     std::vector<Kind> kinds;
 };
 
+// hold pausewand <label> eyes=<bone>,<ahead>,<up> [hide=<category>,...] [still=<bool> turn=<Method>(...)] [unless=<flag>,...]:
+// the world seen from the character's eyes while on, in a game seen from behind them.
+struct EyesLine {
+    std::string label;
+    std::string bone;                // the head's, in the character's skeleton
+    float ahead = 0, up = 0;         // cm from it to the eyes, along the look and across it
+    std::vector<std::string> hidden; // the categories of the items worn that the character does not see ("head", "hair")
+    std::string still;               // a bool property's path, true while the character stands still...
+    std::optional<ScriptCall> turn;  // ...then the script method that makes them face {yaw}, in degrees; none: nothing does
+    std::vector<std::string> filmed; // the game's view while one of these flags is true (a flag as the overlayhide line's)
+};
+
 struct Manifest : syntax::ManifestHeader {
+    std::optional<EyesLine> eyes; // at most one
     std::vector<WorldMap> worldMaps; // worldmap lines: the Map tab's layers
     std::optional<MapPins> mapPins;  // the map pins line and its map pin lines
     std::string gold, speed, summon, root, position, world, teleport, inventory, freeCamera, freeCameraGetter, freeCameraState, bindings;

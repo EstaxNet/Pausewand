@@ -14,7 +14,7 @@ namespace {
 
 constexpr std::ptrdiff_t kRegistrationBytes = 0x40; // from the stub's address to the name, in a registration
 constexpr int kPointerBytes = sizeof(void*);
-constexpr std::ptrdiff_t kStubBytes = 0x80;         // a native stub's parameter reading, before its call
+constexpr std::ptrdiff_t kStubBytes = 0xA0;         // a native stub's parameter reading, before its call
 
 } // namespace
 
@@ -52,6 +52,16 @@ bool inCode(const Image& image, const std::uint8_t* at)
     return false;
 }
 
+bool replaceSlot(void** table, int slot, const void* ours)
+{
+    DWORD protection;
+    if (!VirtualProtect(table + slot, sizeof(void*), PAGE_READWRITE, &protection))
+        return false;
+    table[slot] = const_cast<void*>(ours);
+    VirtualProtect(table + slot, sizeof(void*), protection, &protection);
+    return true;
+}
+
 const std::uint8_t* firstReference(const Image& image, const std::uint8_t* target)
 {
     for (const Span& code : sections(image, IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ))
@@ -64,24 +74,52 @@ const std::uint8_t* firstReference(const Image& image, const std::uint8_t* targe
     return nullptr;
 }
 
-// The virtual table of a class, from its MSVC type name (".?AVCR4GameEngine@@"): type descriptor, then the complete object
-// locator naming it, then the table that points to that locator, just before its first slot.
-void** vtableOf(const Image& image, std::string_view mangled)
+namespace {
+
+// A type's descriptor, from its name, which it holds after two pointers; its place in the image, 0 if none.
+std::uint32_t typeDescriptor(const Image& image, std::string_view mangled)
 {
-    const std::string name = std::string(mangled) + '\0';
-    const std::uint8_t* text = findBytes(image, name);
-    if (!text)
+    const std::uint8_t* text = findBytes(image, std::string(mangled) + '\0');
+    return text ? static_cast<std::uint32_t>(text - 2 * kPointerBytes - image.base) : 0;
+}
+
+// Where a base lies in an object of a class, as the class's hierarchy tells it (MSVC's RTTI: the hierarchy's count of bases
+// and their list, each with its type and its offset); nothing if it is none of its bases.
+std::optional<std::uint32_t> baseOffset(const Image& image, std::uint32_t hierarchy, std::uint32_t base)
+{
+    const auto read = [&](std::uint32_t at) {
+        std::uint32_t value = 0;
+        if (at <= image.size - sizeof value)
+            std::memcpy(&value, image.base + at, sizeof value);
+        return value;
+    };
+    constexpr std::uint32_t kMostBases = 64;
+    const std::uint32_t count = std::min(read(hierarchy + 8), kMostBases), list = read(hierarchy + 12);
+    for (std::uint32_t i = 0; i < count; ++i)
+        if (const std::uint32_t entry = read(list + 4 * i); read(entry) == base)
+            return read(entry + 8);
+    return std::nullopt;
+}
+
+} // namespace
+
+// Its type descriptor, then the complete object locator naming it, then the table that points to that locator, just before
+// its first slot.
+void** vtableOf(const Image& image, std::string_view mangled, std::string_view base)
+{
+    const std::uint32_t descriptor = typeDescriptor(image, mangled), baseDescriptor = base.empty() ? 0 : typeDescriptor(image, base);
+    if (!descriptor || (!base.empty() && !baseDescriptor))
         return nullptr;
-    const auto descriptor = static_cast<std::uint32_t>(text - 0x10 - image.base);
     const std::vector<Span> data = sections(image, IMAGE_SCN_MEM_READ);
     for (const Span& span : data)
         for (std::size_t i = 0; i + 24 <= span.size; i += 4) {
             std::uint32_t locator[6];
             std::memcpy(locator, span.from + i, sizeof locator);
             const auto self = static_cast<std::uint32_t>(span.from + i - image.base);
-            // The class's own table only (offset 0 in the object): a base's table of a multiple inheritance has other
-            // slots.
-            if (locator[0] != 1 || locator[1] != 0 || locator[3] != descriptor || locator[5] != self)
+            if (locator[0] != 1 || locator[3] != descriptor || locator[5] != self)
+                continue;
+            // One table only, the class's own (offset 0 in the object) or that base's: with several, each has its own slots.
+            if (locator[1] != (baseDescriptor ? baseOffset(image, locator[4], baseDescriptor) : 0u))
                 continue;
             const auto address = reinterpret_cast<std::uintptr_t>(span.from + i);
             for (const Span& tables : data)

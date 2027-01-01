@@ -28,5 +28,7 @@ bool run(const std::vector<std::string>& commands, std::string& out, int timeout
 // How many times the engine stopped ticking for a while since the hook: a save or a world loading (the game's thread
 // busy with it, 14 s for a save, seen 2026-12-05), or the game paused. What the game holds may have changed since.
 unsigned stalls();
+// How many times the engine ticked since the hook: a tick is a picture, none while it is stalled.
+unsigned ticks();
 
 } // namespace xm::red3

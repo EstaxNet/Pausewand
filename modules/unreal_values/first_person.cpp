@@ -10,6 +10,7 @@
 #include "unreal/attachment.hpp"
 #include "unreal/calls.hpp"
 #include "../common/module.hpp"
+#include "../common/steadied.hpp"
 #include "../common/view_row.hpp"
 
 #include <pausewand.h>
@@ -17,7 +18,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <format>
@@ -37,7 +37,6 @@ using ViewPoint = void (*)(void* player, void* view, std::uintptr_t, std::uintpt
 
 constexpr DWORD kLookMs = 50;                // the choice looked at
 constexpr unsigned long long kFindMs = 1000; // what it needs found again (a load makes another character, an outfit other parts)
-constexpr float kSettle = 0.06f;             // seconds: the head's swing around the character, all but 1/e of it gone by then
 constexpr double kCut = 60;                  // cm between two pictures: the head went elsewhere, nothing to smooth
 constexpr int kDeepest = 6;                  // parts hung on parts hung on the character
 
@@ -96,23 +95,6 @@ std::optional<Three> answerOf(Asked& asked, bool doubles)
     return threeIn(asked.params.data() + asked.out, doubles);
 }
 
-// The head's place around the character, its swing softened: the character's own place, which moves evenly, is not.
-Three steadied(const Three& head, const Three& actor)
-{
-    static Three last{}; // the game's thread only
-    static std::chrono::steady_clock::time_point at;
-    const auto now = std::chrono::steady_clock::now();
-    const double part = 1 - std::exp(-std::chrono::duration<float>(now - std::exchange(at, now)).count() / kSettle);
-    Three eyes;
-    const Three around{head[0] - actor[0], head[1] - actor[1], head[2] - actor[2]};
-    const bool cut = !objects::within(around, last, kCut);
-    for (std::size_t i = 0; i < eyes.size(); ++i) {
-        last[i] = cut ? around[i] : last[i] + (around[i] - last[i]) * part;
-        eyes[i] = actor[i] + last[i];
-    }
-    return eyes;
-}
-
 // The eyes for that view: the head's place, then ahead along the look (the neck turns with it) and up.
 std::optional<Three> eyesFor(Known& known, const std::uint8_t* view)
 {
@@ -121,7 +103,8 @@ std::optional<Three> eyesFor(Known& known, const std::uint8_t* view)
         return std::nullopt;
     const Three turn = threeIn(view + known.turn, known.doubles); // pitch, yaw, roll
     const double pitch = turn[0] * xm::unreal::kRadiansPerDegree, yaw = turn[1] * xm::unreal::kRadiansPerDegree;
-    Three eyes = steadied(*head, *actor);
+    static xm::modules::Steadied steadied(kCut); // the game's thread only
+    Three eyes = steadied.at(*head, *actor);
     eyes[0] += std::cos(pitch) * std::cos(yaw) * g_line->ahead - std::sin(pitch) * std::cos(yaw) * g_line->up;
     eyes[1] += std::cos(pitch) * std::sin(yaw) * g_line->ahead - std::sin(pitch) * std::sin(yaw) * g_line->up;
     eyes[2] += std::sin(pitch) * g_line->ahead + std::cos(pitch) * g_line->up;

@@ -104,6 +104,7 @@ bool executeGuarded(const TString* command, TString* out)
 
 constexpr auto kStall = std::chrono::seconds(2); // no tick for this long: the game was loading (or paused)
 std::atomic<unsigned> g_stalls = 0;
+std::atomic<unsigned> g_ticks = 0;
 
 void tick(void* engine, float seconds)
 {
@@ -112,6 +113,7 @@ void tick(void* engine, float seconds)
     if (last != std::chrono::steady_clock::time_point{} && now - last > kStall)
         ++g_stalls;
     last = now;
+    ++g_ticks;
     std::deque<Request*> batch;
     {
         std::lock_guard lock(g_mutex);
@@ -202,14 +204,11 @@ std::string install()
             g_installError = !table ? "CR4GameEngine's virtual table was not found" : "the console's executor was not found";
             return;
         }
-        DWORD protection;
-        if (!VirtualProtect(table + kTickSlot, 8, PAGE_READWRITE, &protection)) {
+        g_tick = reinterpret_cast<Tick>(table[kTickSlot]);
+        if (!replaceSlot(table, kTickSlot, reinterpret_cast<const void*>(&tick))) {
             g_installError = "the engine's virtual table cannot be written";
             return;
         }
-        g_tick = reinterpret_cast<Tick>(table[kTickSlot]);
-        table[kTickSlot] = reinterpret_cast<void*>(&tick);
-        VirtualProtect(table + kTickSlot, 8, protection, &protection);
         g_installError.clear();
     });
     return g_installError;
@@ -220,6 +219,10 @@ unsigned stalls()
     return g_stalls.load();
 }
 
+unsigned ticks()
+{
+    return g_ticks.load();
+}
 
 bool run(const std::vector<std::string>& commands, std::string& out, int timeoutMs)
 {

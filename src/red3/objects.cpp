@@ -665,8 +665,13 @@ std::optional<Placed> placedIn(std::vector<std::uint8_t>& block, const Array& pr
     return placed;
 }
 
-// `function` called with its parameters in `block`, its result made for it and dropped, its first four bytes in `first`.
-void callWith(Call call, std::uintptr_t function, std::uintptr_t object, std::vector<std::uint8_t>& block, std::uint32_t* first)
+// The beginning of what a function gives back: a bool, an int or a float in the first, a vector's x, y, z, w; the rest of a
+// shorter answer is zero.
+using Returned = std::array<std::uint32_t, 4>;
+static_assert(sizeof(Returned) <= kSpare); // read whatever the answer's size
+
+// `function` called with its parameters in `block`, its result made for it and dropped, its beginning in `first`.
+void callWith(Call call, std::uintptr_t function, std::uintptr_t object, std::vector<std::uint8_t>& block, Returned* first)
 {
     const std::uintptr_t returned = pointerAt(function + kReturnAt);
     if (!returned) {
@@ -677,7 +682,7 @@ void callWith(Call call, std::uintptr_t function, std::uintptr_t object, std::ve
     typeCall<void>(returned, kConstructSlot, result.data());
     call(function, object, block.data(), result.data());
     if (first)
-        std::memcpy(first, result.data(), sizeof *first); // kSpare: there are always four
+        std::memcpy(first, result.data(), sizeof *first);
     typeCall<void>(returned, kDestroySlot, result.data());
 }
 
@@ -706,9 +711,9 @@ std::optional<bool> giveArgument(std::uintptr_t property, std::uint8_t* at, std:
 }
 
 // One call of `function` (functionOf's for the line, 0: none), on the game's thread, as the console's executor makes its own;
-// "" when made, else why not. `returned`: the first four bytes of what it gives back.
+// "" when made, else why not. `returned`: the beginning of what it gives back.
 std::string callOne(Call call, std::uintptr_t function, std::uintptr_t object, const ScriptCall& line, const Given& given = {},
-                    std::uint32_t* returned = nullptr)
+                    Returned* returned = nullptr)
 {
 #pragma pack(push, 4)
     struct Text { // the engine's string: its characters, their count with the final zero
@@ -935,9 +940,9 @@ std::optional<Looted> loot(const std::vector<std::uintptr_t>& things, const Call
         return error.empty();
     };
     const auto answer = [&](const Asked& asked) {
-        std::uint32_t bits = 0;
+        Returned bits{};
         const Target& of = asked.of;
-        return of.there() && made(callOne(call, of.functions[0], of.object, asked.line.call, {}, &bits)) ? std::optional(bits) : std::nullopt;
+        return of.there() && made(callOne(call, of.functions[0], of.object, asked.line.call, {}, &bits)) ? std::optional(bits[0]) : std::nullopt;
     };
     const bool ran = runNative([&] {
         started = true;
@@ -953,11 +958,11 @@ std::optional<Looted> loot(const std::vector<std::uintptr_t>& things, const Call
                 if (!owner.there() || !from.thing.there() || !from.inventory.there()) // the one before may have ended it
                     break;
                 const Given given{keptAt(owner.object, bagProperty), bagProperty, lot.id};
-                std::uint32_t weight = 0, quality = 0;
+                Returned weight{}, quality{};
                 if (!calls.weight.empty() && made(callOne(call, from.inventory.functions[kWeight], from.inventory.object, methods[kWeight], given, &weight)))
-                    lot.item.weight = std::bit_cast<float>(weight) / static_cast<float>(lot.item.count);
+                    lot.item.weight = std::bit_cast<float>(weight[0]) / static_cast<float>(lot.item.count);
                 if (!calls.quality.empty() && made(callOne(call, from.inventory.functions[kQuality], from.inventory.object, methods[kQuality], given, &quality)))
-                    lot.item.quality = static_cast<int>(quality);
+                    lot.item.quality = static_cast<int>(quality[0]);
                 if (!looter.takes(lot.item))
                     continue;
                 ScriptCall take = calls.take;
@@ -1331,6 +1336,86 @@ std::optional<std::array<float, 3>> placeKept(std::uintptr_t placeAt)
 {
     float xyz[3];
     return xyzAt(placeAt, xyz) ? std::optional(std::to_array(xyz)) : std::nullopt;
+}
+
+std::optional<Spot> spot(std::string_view position)
+{
+    std::lock_guard lock(g_lock);
+    if (!installed())
+        return std::nullopt;
+    const std::vector<std::string_view> names = split(position, ".");
+    const std::uintptr_t thing = walk(names, names.size() - 1), transform = thing ? pointerAt(valueAt(thing, names.back())) : 0;
+    float xyz[3];
+    return xyzAt(transform, xyz) ? std::optional(Spot{xyz[0], xyz[1], xyz[2], thing, transform}) : std::nullopt;
+}
+
+std::optional<float> headingKept(std::uintptr_t placeAt)
+{
+    constexpr std::uintptr_t kYawAt = 0x28; // a transform: place, scale, then roll, pitch and yaw (read 2027-01-01)
+    float yaw = 0;
+    return placeAt && readAt(placeAt + kYawAt, yaw) && std::isfinite(yaw) ? std::optional(yaw) : std::nullopt;
+}
+
+std::function<std::optional<std::array<float, 3>>()> boneOf(std::uintptr_t object, const std::string& bone, std::string& why)
+{
+    const ScriptCall line{"GetBoneWorldPosition", {bone}};
+    const Call call = scriptCall(); // before g_lock, as callEach
+    std::lock_guard lock(g_lock);
+    Target target = Target::of(object, {line});
+    if (!call || !target.there() || !target.functions[0]) {
+        why = line.method + " was not found on the character";
+        return {};
+    }
+    return [call, line, target = std::move(target)]() -> std::optional<std::array<float, 3>> {
+        Returned place{};
+        if (!target.there() || !callOne(call, target.functions[0], target.object, line, {}, &place).empty())
+            return std::nullopt;
+        const auto xyz = std::bit_cast<std::array<float, 4>>(place);
+        return xyz[0] == 0 && xyz[1] == 0 && xyz[2] == 0 ? std::nullopt : std::optional(std::array{xyz[0], xyz[1], xyz[2]}); // no such bone
+    };
+}
+
+bool showWorn(std::string_view inventory, const std::vector<std::string>& categories, const ItemLayout& items, bool shown,
+              std::vector<Worn>& done, std::string& why)
+{
+    // The engine's own, behind its scripts' methods: an item's entity by its number, and an entity drawn or not.
+    using EntityOf = std::uintptr_t (*)(std::uintptr_t inventory, std::uint32_t item);
+    using Hide = void (*)(std::uintptr_t entity, bool hidden, bool atOnce, int reason);
+    constexpr int kInGame = 0x10; // the reason its method gives
+    static const auto entityOf = reinterpret_cast<EntityOf>(nativeOfName(game(), "GetItemEntityUnsafe"));
+    const std::optional<int> hide = slotOf("SetHideInGame");
+    if (!entityOf || !hide) {
+        why = "the engine's way to hide what is worn was not found";
+        return false;
+    }
+    Target bag;
+    std::vector<std::uint32_t> worn;
+    {
+        std::lock_guard lock(g_lock);
+        bag = Target::of(installed() ? objectAt(inventory) : 0, {});
+        eachItemAt(bag.object, items, [&](std::uintptr_t at) {
+            std::uint32_t category = 0, id = 0;
+            if (readAt(at + items.category, category) && readAt(at + items.id, id) &&
+                std::ranges::any_of(categories, [&](const std::string& name) { return named(category, name); }))
+                worn.push_back(id);
+        });
+    }
+    std::vector<Worn> now;
+    const bool ran = runNative([&] {
+        for (const std::uint32_t item : worn) {
+            const std::uintptr_t entity = bag.there() ? entityOf(bag.object, item) : 0; // none: carried, not worn
+            const std::uintptr_t function = entity ? virtualOf(entity, static_cast<std::size_t>(*hide)) : 0;
+            if (!function || !inCode(game(), reinterpret_cast<const std::uint8_t*>(function)))
+                continue;
+            const Worn one{item, entity};
+            if (!std::ranges::contains(done, one))
+                reinterpret_cast<Hide>(function)(entity, !shown, true, kInGame);
+            now.push_back(one);
+        }
+    }, why, kNativeWaitMs);
+    if (ran)
+        done = std::move(now);
+    return ran;
 }
 
 std::optional<std::vector<Spot>> spots(std::string_view array)

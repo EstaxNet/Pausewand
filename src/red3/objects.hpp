@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace xm::red3::objects {
@@ -139,6 +140,19 @@ struct Spot {
 // The x, y, z kept there now; none when they are no numbers. A plain memory read, on any thread.
 std::optional<std::array<float, 3>> placeKept(std::uintptr_t placeAt);
 std::optional<std::vector<Spot>> spots(std::string_view array);
+// The same for the one thing whose place `position` names (the position line's path, "player.transform").
+std::optional<Spot> spot(std::string_view position);
+// Where a thing faces, in degrees as View's yaw, from where its place is kept. A plain memory read, on any thread.
+std::optional<float> headingKept(std::uintptr_t placeAt);
+
+// Where a bone of that thing (Spot::object) is, each time it is asked, on the game's thread alone, quick enough for each
+// picture; none once the thing is gone, or without such a bone. Empty, `why` saying it, when the thing cannot tell.
+std::function<std::optional<std::array<float, 3>>()> boneOf(std::uintptr_t object, const std::string& bone, std::string& why);
+// What the character wears of the items of these categories in the inventory at that path, drawn or not, on the game's thread
+// at its next tick. `done`: those already so, left alone; given back with the ones done now. False, `why` saying it, when not.
+using Worn = std::pair<std::uint32_t, std::uintptr_t>; // an item's number and its entity: another item's may take its address
+bool showWorn(std::string_view inventory, const std::vector<std::string>& categories, const ItemLayout& items, bool shown,
+              std::vector<Worn>& done, std::string& why);
 
 // An actor's health as a part of its most, 0 to 1 (the health line's layout); none if it cannot be read.
 std::optional<float> health(std::uintptr_t actor, const HealthLayout& layout);

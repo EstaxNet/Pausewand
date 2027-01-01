@@ -4,6 +4,7 @@
 // "Game values" module for REDengine 3 games: the Player and World pages from a manifest whose lines are the game's own
 // console commands (red3/console, red3/manifest). The counterpart of unreal_values and cry_values.
 
+#include "first_person.hpp"
 #include "world_map.hpp"
 #include "core/game_window.hpp"
 #include "core/i18n.hpp"
@@ -332,6 +333,7 @@ void readShown()
 }
 
 void readCarried();     // the Inventory page's, below
+bool g_freeCamera = false; // the menu's switch (read through atomic_ref)
 void applyFreeCamera(); // the free camera's, below
 void applyHeldFlags();  // the hold lines', below
 void applyMultipliers(); // the multiplier lines', below
@@ -399,6 +401,8 @@ void work()
         applyMultipliers();
         applyHeldEaches();
         applyCallEaches();
+        if (g_manifest->eyes && g_objectsFound)
+            firstperson::pass(std::atomic_ref(g_freeCamera).load());
         if (g_manifest->titleConditions.empty())
             g_saveIn = true;
         else if (const std::optional<bool> title = g_objectsFound || objectsReady() ? atTitle() : std::nullopt) {
@@ -407,7 +411,7 @@ void work()
         }
         // The overlay, the held flags and the multipliers wait on them, whatever else reads them.
         if ((!g_manifest->marks.empty() || !g_manifest->heldFlags.empty() || !g_manifest->multipliers.empty() ||
-             !g_manifest->heldEaches.empty() || !g_manifest->callEaches.empty()) &&
+             !g_manifest->heldEaches.empty() || !g_manifest->callEaches.empty() || g_manifest->eyes) &&
             !g_objectsFound)
             objectsReady();
     }
@@ -559,7 +563,6 @@ bool moveCharacter(const xm::modules::positions::Place& place, std::string& why)
 // AZERTY, WASD on QWERTY, E up, Shift faster); down by position (A on AZERTY, Q on QWERTY: the game has no crouch); the
 // mouse or the arrows to turn. The game gets neither keyboard nor mouse meanwhile.
 
-bool g_freeCamera = false;              // the menu's switch (read through atomic_ref)
 bool g_cameraGiven = false;             // the engine's camera on, as last given (worker only)
 std::atomic<bool> g_cameraActive{false}; // the camera driven: set by the worker once on, the view read
 std::mutex g_viewLock;
@@ -1470,6 +1473,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
     if (const std::string error = xm::red3::install(); !error.empty())
         say("console: " + error);
     addPages(host);
+    if (g_manifest->eyes)
+        firstperson::add(host, *g_manifest, [](const std::string& flag) { return flagOf(flag); });
     xm::modules::addStartPatches(host, g_manifest->startPatches);
     if (g_manifest->catalog() && !g_manifest->inventory.empty())
         addInventory(host);
