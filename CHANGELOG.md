@@ -16,7 +16,7 @@ date; until then, everything is under "Unreleased".
 - CryEngine kit: the view can go out of the character's eyes, behind them (`hold` with `view=` and `head=`): closer in front of a wall, following softly, the crosshair still on what the character looks at; the game's own view wherever the manifest says so.
 - CryEngine kit: a `choice` can be on the Pausewand tab (`choice pausewand`).
 - REDengine 4 kit: the same view behind the character (`hold pausewand` with `view=`, and `choice pausewand` with `+view` for how far back), the game's own calls made as it goes out, while it is out and as it is back. `inmenu` takes `under=`, and `+view` for what only brings the view back (a weapon in hand, a vehicle).
-- Unreal kit: the world can be drawn from the character's eyes in a game seen from behind them (`hold pausewand` with `view=` and `eyes=`), their head hidden (`hide=`) and their body facing where they look (`facing=`); dialogues and cutscenes keep the game's view.
+- Unreal kit: the world can be drawn from the character's eyes in a game seen from behind them (`hold pausewand` with `view=` and `eyes=`), their head hidden (`hide=`, or `+headless` for a body of one piece) and their body facing where they look (`facing=`, or `with=` for fields given a value meanwhile); dialogues and cutscenes keep the game's view, with `unless=` for a game that films them while still looking at the character.
 - REDengine 4 kit: `<object>.swap($held, $other)` in a row's calls puts another object where one is held.
 
 ## [0.11.4] - 2026-12-31

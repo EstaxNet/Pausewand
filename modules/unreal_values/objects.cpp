@@ -20,8 +20,10 @@
 #include <tuple>
 #include <cstring>
 #include <format>
+#include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 namespace objects {
 namespace {
@@ -95,6 +97,28 @@ std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uint
     if (!result && name.contains('_')) // the exact name first
         result = ue.fieldWhere(structure, [&](const auto& field) { return spells(name, field.name); });
     return ofStructure[std::string(name)] = result;
+}
+
+std::uintptr_t engineFieldAddress(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& name)
+{
+    thread_local std::map<std::pair<std::uintptr_t, std::string>, std::int32_t> known; // by class, -1 without one; as in fieldOf
+    const std::uintptr_t structure = object ? ue.classOf(object) : 0;
+    const auto [kept, fresh] = known.try_emplace({structure, name}, -1);
+    if (fresh)
+        ue.firstOfChain(structure, [&](std::uintptr_t declaring) {
+            for (const xm::unreal::Field& field : ue.fields(declaring))
+                if (field.name == name)
+                    kept->second = field.offset;
+            return false; // to the last
+        });
+    return kept->second < 0 ? 0 : object + static_cast<std::uintptr_t>(kept->second);
+}
+
+std::uintptr_t engineObject(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, const std::string& name)
+{
+    std::uintptr_t held = 0;
+    const std::uintptr_t at = engineFieldAddress(ue, object, name);
+    return at && host.read(at, &held, sizeof held) ? held : 0;
 }
 
 std::uintptr_t addressThrough(const PwHost& host, std::uintptr_t object, const std::vector<std::int32_t>& offsets)
@@ -206,12 +230,12 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
         // object's: "+0x230>+0x5C" (a model the engine does not describe).
         if (name.starts_with("+0x"))
             return end == path.size() ? nativeFloat(ue, host, object, structure, name) : std::nullopt;
-        // The last step may name an entry of a map whose keys are a byte or an int, "Stats[1]", or an array's object by
-        // its place, "Presets[2]".
+        // The last step may name an entry of a map whose keys are a byte or an int, "Stats[1]", and any an array's object
+        // by its place, "Presets[2]".
         int key = -1;
         if (name.find('[') != std::string_view::npos) {
             const auto keyed = xm::unreal::keyedName(name);
-            if (!keyed || end != path.size())
+            if (!keyed)
                 return std::nullopt;
             std::tie(name, key) = *keyed;
         }
@@ -224,12 +248,19 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
             const xm::unreal::Read read = readerOf(host);
             if (field->type == "ArrayProperty" && field->elementType == "ObjectProperty") {
                 const std::uintptr_t place = xm::unreal::objectEntry(read, at, key);
+                if (place && end != path.size()) { // on into that object
+                    object = 0;
+                    host.read(place, &object, 8);
+                    structure = path[end] == '/' && object ? ue.classOf(object) : 0;
+                    start = end + 1;
+                    continue;
+                }
                 xm::unreal::Field value = *field;
                 value.type = field->elementType;
                 value.size = field->elementSize;
                 return place ? std::optional(FieldAt{place, value}) : std::nullopt;
             }
-            const std::uintptr_t entry = field->type == "MapProperty" ? xm::unreal::mapEntry(read, at, key, elements) : 0;
+            const std::uintptr_t entry = field->type == "MapProperty" && end == path.size() ? xm::unreal::mapEntry(read, at, key, elements) : 0;
             if (!entry)
                 return std::nullopt;
             // shortcut: its value read as a float, as the stats maps hold; a map of ints or structures would need its
@@ -287,6 +318,16 @@ std::optional<bool> boolAt(const PwHost& host, std::uintptr_t address, const xm:
     if (!host.read(address + static_cast<std::uintptr_t>(field.boolByte), &byte, 1))
         return std::nullopt;
     return (byte & (field.boolMask ? field.boolMask : kWholeByte)) != 0;
+}
+
+bool putBool(const PwHost& host, std::uintptr_t address, const xm::unreal::Field& field, bool value)
+{
+    const std::uintptr_t at = address + static_cast<std::uintptr_t>(field.boolByte);
+    std::uint8_t byte = 0;
+    if (!field.boolMask || !host.read(at, &byte, 1))
+        return false;
+    byte = static_cast<std::uint8_t>(value ? byte | field.boolMask : byte & ~field.boolMask);
+    return host.write(at, &byte, 1);
 }
 
 std::vector<std::string> pathSteps(std::string_view path)

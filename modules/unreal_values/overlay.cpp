@@ -169,7 +169,7 @@ void findCamera(const xm::unreal::Reader& ue, std::uintptr_t pawn)
         return;
     // The local player's AspectRatioAxisConstraint (the controller's Player, not a class's defaults: a game's own
     // LocalPlayer class or its settings may change it): 0 keeps the vertical field of view, 1 the horizontal one.
-    if (const std::uintptr_t player = objects::follow(ue, *g_host, controller, std::string_view("Player")))
+    if (const std::uintptr_t player = objects::engineObject(ue, *g_host, controller, "Player"))
         if (const auto axis = fieldOf(ue, ue.classOf(player), "AspectRatioAxisConstraint")) {
             std::uint8_t value = 1;
             if (readGame(player + static_cast<std::uintptr_t>(axis->offset), &value, 1))

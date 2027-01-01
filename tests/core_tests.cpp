@@ -1766,6 +1766,32 @@ static void unrealContainers()
     std::filesystem::remove_all(dir);
 }
 
+// The world seen from the character's eyes, on the menu's own page; written back the same.
+static void firstPersonLine()
+{
+    std::string error;
+    const auto seen = parseManifest("hold pausewand \"First person\" view=60 eyes=head,12,-3.5 hide=\"Hair,Long Hair\" "
+                                    "facing=Movement,PushTurn,2,1,PopTurn\n", error);
+    CHECK(seen && seen->eyes && seen->eyes->label == "First person" && seen->eyes->slot == 60 && seen->eyes->bone == "head" &&
+          seen->eyes->ahead == 12 && seen->eyes->up == -3.5 && seen->eyes->hidden.size() == 2 && seen->eyes->hidden[1] == "Long Hair");
+    CHECK(seen && seen->eyes->facing && seen->eyes->facing->part == "Movement" && seen->eyes->facing->take == "PushTurn" &&
+          seen->eyes->facing->args.size() == 2 && seen->eyes->facing->giveBack == "PopTurn");
+    CHECK(seen && parseManifest(toText(*seen), error) && toText(*parseManifest(toText(*seen), error)) == toText(*seen));
+    for (const char* wrong : {"view=60", "eyes=head,12,8", "view=x eyes=head,12,8", "view=-1 eyes=head,12,8", "view=60 eyes=head,12",
+                              "view=60 eyes=head,120,8", "view=60 eyes=head,12,8 facing=Movement,Push", "view=60 eyes=head,12,8 with=A,!", "view=60 eyes=head,12,8 with=A,,B", "view=60 eyes=head,12,8 hide=A,,B", "view=60 eyes=head,12,8 Extra", "view=60 eyes=head,12,8 +loud", "view=60 eyes=head,12,8 unless=A,,B", "view=60 eyes=head,12,8 +headless +loud", "view=60 eyes=head,12,8 near=2"})
+        CHECK(!parseManifest(std::string("hold pausewand \"First person\" ") + wrong + "\n", error) && error.starts_with("line 1:"));
+    const auto whole = parseManifest("hold pausewand View view=60 eyes=head,12,8 +headless facing=pawn,Turn,1,Turn unless=Talking,Body/Asleep\n", error);
+    CHECK((whole && whole->eyes->headless && !seen->eyes->headless && whole->eyes->facing->part == "pawn" &&
+          whole->eyes->filmed == std::vector<std::string>{"Talking", "Body/Asleep"} && seen->eyes->filmed.empty()));
+    CHECK(whole && toText(*parseManifest(toText(*whole), error)) == toText(*whole) && toText(*whole).contains(" +headless"));
+    const auto turned = parseManifest("hold pausewand View view=60 eyes=head,12,8 with=bUseControllerRotationYaw,!Mesh/Parts[0]/Still\n", error);
+    CHECK(turned && turned->eyes->held.size() == 2 && turned->eyes->held[0].value && !turned->eyes->held[1].value &&
+          turned->eyes->held[0].path == "bUseControllerRotationYaw" && turned->eyes->held[1].path == "Mesh/Parts[0]/Still" &&
+          seen->eyes->held.empty() && toText(*parseManifest(toText(*turned), error)) == toText(*turned) &&
+          toText(*turned).contains("with=\"bUseControllerRotationYaw,!Mesh/Parts[0]/Still\""));
+    CHECK(!parseManifest("hold pausewand A view=60 eyes=head,1,1\nhold pausewand B view=60 eyes=head,1,1\n", error));
+}
+
 static void manifestParsing()
 {
     std::string error;
@@ -1998,19 +2024,6 @@ static void manifestParsing()
     CHECK(!parseManifest("fov CameraModeAsset\n", error) && !parseManifest("fov A B C\n", error));
     CHECK(parseManifest("fov CameraMode 0x9D4\n", error) && !parseManifest("fov CameraMode 0x9D2\n", error) &&
           !parseManifest("fov CameraMode 0x10\n", error) && !parseManifest("fov CameraMode 0xZZ\n", error));
-
-    // The world seen from the character's eyes, on the menu's own page; written back the same.
-    const auto seen = parseManifest("hold pausewand \"First person\" view=60 eyes=head,12,-3.5 hide=\"Hair,Long Hair\" "
-                                    "facing=Movement,PushTurn,2,1,PopTurn\n", error);
-    CHECK(seen && seen->eyes && seen->eyes->label == "First person" && seen->eyes->slot == 60 && seen->eyes->bone == "head" &&
-          seen->eyes->ahead == 12 && seen->eyes->up == -3.5 && seen->eyes->hidden.size() == 2 && seen->eyes->hidden[1] == "Long Hair");
-    CHECK(seen && seen->eyes->facing && seen->eyes->facing->part == "Movement" && seen->eyes->facing->take == "PushTurn" &&
-          seen->eyes->facing->args.size() == 2 && seen->eyes->facing->giveBack == "PopTurn");
-    CHECK(seen && parseManifest(toText(*seen), error) && toText(*parseManifest(toText(*seen), error)) == toText(*seen));
-    for (const char* wrong : {"view=60", "eyes=head,12,8", "view=x eyes=head,12,8", "view=-1 eyes=head,12,8", "view=60 eyes=head,12",
-                              "view=60 eyes=head,120,8", "view=60 eyes=head,12,8 facing=Movement,Push", "view=60 eyes=head,12,8 hide=A,,B", "view=60 eyes=head,12,8 Extra", "view=60 eyes=head,12,8 near=2"})
-        CHECK(!parseManifest(std::string("hold pausewand \"First person\" ") + wrong + "\n", error) && error.starts_with("line 1:"));
-    CHECK(!parseManifest("hold pausewand A view=60 eyes=head,1,1\nhold pausewand B view=60 eyes=head,1,1\n", error));
 
     // Written then read back: the same manifest (what the discovery tool exports, the player module reads).
     Manifest written{{"My Game", "MyGame-Win64-Shipping.exe", "unreal5"}, 76};
@@ -8017,6 +8030,7 @@ int main()
     pixelConversion();
     unrealReflection();
     manifestParsing();
+    firstPersonLine();
     unrealContainers();
     playScript();
     cryManifest();

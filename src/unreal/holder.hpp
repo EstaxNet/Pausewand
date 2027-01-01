@@ -110,11 +110,18 @@ public:
         const std::lock_guard guard(jobsLock_);
         jobs_.push_back(std::move(job));
     }
+    // The same before the jobs waiting, between two of them or in a long one's holdMeanwhile: a quick job the player waits
+    // for, which a load's catalogs and maps would hold up for half a minute. Any thread.
+    void runSoon(Job job)
+    {
+        const std::lock_guard guard(jobsLock_);
+        soon_.push_back(std::move(job));
+    }
     // Whether the last pass found no character (a load, a title screen). Any thread; not renewed while nothing is held nor
     // asked (run).
     bool withoutCharacter() const { return withoutCharacter_; }
-    // For a job that takes long (a walk of the whole object table): writes the held values when a pass is due, as the
-    // thread does between two jobs. From within a job only.
+    // For a job that takes long (a walk of the whole object table): writes the held values when a pass is due, and runs
+    // the jobs of runSoon, as the thread does between two jobs. From within a job only.
     void holdMeanwhile(const Reader& ue);
     // Where each item was found on the character: a value's field and its maximum's (0 when held at a number), in the
     // order replace was given them; zeros for one not found yet, and for effects. For the creators' test bench, which
@@ -192,7 +199,8 @@ private:
     bool speedNotTaken_ = false; // said in the log: the game takes no call for now (the holder's thread)
     std::array<float, 2> worldBounds_{0.0001f, 20.0f}; // the world's own time bounds, given back at speed 1
     std::mutex jobsLock_; // apart from lock_, which a pass holds for seconds
-    std::vector<Job> jobs_;
+    std::vector<Job> jobs_, soon_;
+    void runSoonJobs(const Reader& ue); // the holder's thread, from where a job may run
     // The holder's thread only.
     std::vector<Written> written_;
     std::function<void(const std::vector<Written>&)> keepWritten_;

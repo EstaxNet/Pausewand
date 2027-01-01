@@ -59,6 +59,7 @@ struct Known {
     std::int32_t place = 0, turn = 0;                // in the view given back
     bool doubles = true;
     Asked head, actor;
+    std::vector<objects::FieldAt> filmed;            // the line's unless=: one true, the game films the character
 };
 
 std::mutex g_lock; // guards these two
@@ -129,6 +130,12 @@ std::optional<Three> eyesFor(Known& known, const std::uint8_t* view)
 
 std::uintptr_t pointerAt(std::uintptr_t address) { return xm::own_memory::readPointer(address).value_or(0); }
 
+// The game films the character while still looking at them. Any thread.
+bool filmed(const Known& known)
+{
+    return std::ranges::any_of(known.filmed, [](const auto& at) { return objects::boolAt(*g_host, at.address, at.field).value_or(false); });
+}
+
 // In place of the game's function, on its thread, before each picture.
 void viewPoint(void* player, void* view, std::uintptr_t third, std::uintptr_t fourth)
 {
@@ -142,7 +149,7 @@ void viewPoint(void* player, void* view, std::uintptr_t third, std::uintptr_t fo
     if (known && pointerAt(known->controllerAt) == known->controller && pointerAt(known->pawnAt) == known->pawn) {
         // What it blends to counts at once, as it does for bOwnerNoSee: the head is never missing from a view outside.
         const std::uintptr_t pending = pointerAt(known->pendingAt);
-        if ((pending ? pending : pointerAt(known->targetAt)) == known->pawn)
+        if (!filmed(*known) && (pending ? pending : pointerAt(known->targetAt)) == known->pawn)
             eyes = eyesFor(*known, static_cast<std::uint8_t*>(view));
     }
     if (eyes)
@@ -178,15 +185,15 @@ std::shared_ptr<Known> find(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     auto known = std::make_shared<Known>();
     known->pawn = pawn;
     known->controller = objects::controllerOf(ue, *g_host, pawn);
-    const std::uintptr_t player = known->controller ? objects::follow(ue, *g_host, known->controller, std::string_view("Player")) : 0;
-    const std::uintptr_t manager = known->controller ? objects::follow(ue, *g_host, known->controller, std::string_view("PlayerCameraManager")) : 0;
-    const std::uintptr_t mesh = objects::follow(ue, *g_host, pawn, std::string_view("Mesh"));
+    const std::uintptr_t player = objects::engineObject(ue, *g_host, known->controller, "Player");
+    const std::uintptr_t manager = objects::engineObject(ue, *g_host, known->controller, "PlayerCameraManager");
+    const std::uintptr_t mesh = objects::engineObject(ue, *g_host, pawn, "Mesh");
     if (!mesh)
         return nullptr; // a title screen's pawn
     if (!player || !manager)
         return say("no local player or camera on this character"), nullptr;
-    known->controllerAt = objects::fieldAddress(ue, *g_host, player, "PlayerController");
-    known->pawnAt = objects::fieldAddress(ue, *g_host, known->controller, "Pawn");
+    known->controllerAt = objects::engineFieldAddress(ue, player, "PlayerController");
+    known->pawnAt = objects::engineFieldAddress(ue, known->controller, "Pawn");
     known->targetAt = objects::fieldAddress(ue, *g_host, manager, "ViewTarget.Target");
     known->pendingAt = objects::fieldAddress(ue, *g_host, manager, "PendingViewTarget.Target");
     const auto view = objects::fieldAt(ue, *g_host, manager, "ViewTarget.POV");
@@ -196,6 +203,11 @@ std::shared_ptr<Known> find(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     auto actor = asked(ue, pawn, "K2_GetActorLocation", {});
     if (!known->controllerAt || !known->pawnAt || !known->targetAt || !known->pendingAt || !place || !turn || !head || !actor)
         return say("the engine's view or body is not as expected"), nullptr;
+    for (const std::string& path : g_line->filmed)
+        if (const auto at = objects::fieldAt(ue, *g_host, pawn, path))
+            known->filmed.push_back(*at);
+        else
+            return say("no " + path + " on the character"), nullptr;
     known->place = place->offset;
     known->turn = turn->offset;
     known->doubles = place->size == 3 * sizeof(double);
@@ -222,10 +234,18 @@ void partsUnder(const xm::unreal::Reader& ue, std::uintptr_t component, int dept
             partsUnder(ue, pointerAt(at), depth + 1, within, found);
 }
 
-// A part hidden from its owner's view, and whether it was made to cast its shadow while hidden.
-struct Hidden {
-    std::uintptr_t part = 0;
+// An object of the game's we changed, known again by its place in the object table.
+struct Kept {
+    std::uintptr_t object = 0;
     std::int32_t index = -1;
+
+    explicit Kept(std::uintptr_t of) : object(of), index(objects::indexOf(*g_host, of)) {}
+    bool alive(const xm::unreal::Reader& ue) const { return objects::alive(ue, *g_host, object, index); }
+};
+
+// A part hidden from its owner's view, and whether it was made to cast its shadow while hidden.
+struct Hidden : Kept {
+    using Kept::Kept;
     bool shadowed = false;
 };
 std::vector<Hidden> g_hidden; // the holder's thread only
@@ -248,13 +268,32 @@ bool setOn(const xm::unreal::Reader& ue, std::uintptr_t part, const char* name, 
     return callOn(ue, part, name, {value ? "true" : "false"}).has_value();
 }
 
+std::optional<Kept> g_headless; // the body whose head's bone is hidden; the holder's thread only
+
+// +headless: the head of a body of one piece, drawn no more with all that follows its bone (shortcut: its shadow goes too,
+// until a game where it shows). Asked again at each pass: another outfit's body has it back.
+void hideBone(const xm::unreal::Reader& ue, std::uintptr_t mesh)
+{
+    if (callOn(ue, mesh, "HideBoneByName", {"name:" + g_line->bone, "0"})) // 0: its physics kept
+        g_headless = Kept(mesh);
+}
+
+// False while it is still to be shown again.
+bool showBone(const xm::unreal::Reader& ue)
+{
+    if (g_headless && (!g_headless->alive(ue) ||
+                       callOn(ue, g_headless->object, "UnHideBoneByName", {"name:" + g_line->bone})))
+        g_headless.reset();
+    return !g_headless;
+}
+
 // The head's parts hidden from their owner's view, but those the game hides itself. A part it made since is done at the
 // next pass.
 void hideHead(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
     std::vector<std::uintptr_t> parts;
     partsUnder(ue, objects::follow(ue, *g_host, pawn, std::string_view("RootComponent")), 0, false, parts);
-    std::erase_if(g_hidden, [&](const Hidden& hidden) { return !objects::alive(ue, *g_host, hidden.part, hidden.index); });
+    std::erase_if(g_hidden, [&](const Hidden& hidden) { return !hidden.alive(ue); });
     const auto isOn = [&](std::uintptr_t part, std::string_view field) { // unread: as if on, left alone
         const auto at = objects::fieldAt(ue, *g_host, part, field);
         return !at || objects::boolAt(*g_host, at->address, at->field).value_or(true);
@@ -262,9 +301,9 @@ void hideHead(const xm::unreal::Reader& ue, std::uintptr_t pawn)
     for (const std::uintptr_t part : parts) {
         if (isOn(part, "bOwnerNoSee"))
             continue;
-        auto hidden = std::ranges::find(g_hidden, part, &Hidden::part);
+        auto hidden = std::ranges::find(g_hidden, part, &Hidden::object);
         if (hidden == g_hidden.end())
-            hidden = g_hidden.insert(hidden, {part, objects::indexOf(*g_host, part)});
+            hidden = g_hidden.insert(hidden, Hidden(part));
         if (!isOn(part, "bCastHiddenShadow") && setOn(ue, part, "SetCastHiddenShadow", true)) // the shadow first: it never goes
             hidden->shadowed = true;
         setOn(ue, part, "SetOwnerNoSee", true);
@@ -275,8 +314,8 @@ void hideHead(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 bool showHead(const xm::unreal::Reader& ue)
 {
     std::erase_if(g_hidden, [&](const Hidden& hidden) {
-        return !objects::alive(ue, *g_host, hidden.part, hidden.index) ||
-               (setOn(ue, hidden.part, "SetOwnerNoSee", false) && (!hidden.shadowed || setOn(ue, hidden.part, "SetCastHiddenShadow", false)));
+        return !hidden.alive(ue) ||
+               (setOn(ue, hidden.object, "SetOwnerNoSee", false) && (!hidden.shadowed || setOn(ue, hidden.object, "SetCastHiddenShadow", false)));
     });
     return g_hidden.empty();
 }
@@ -285,17 +324,15 @@ bool showHead(const xm::unreal::Reader& ue)
 // that is still to be done. Another character (a load) starts as the game made them. The holder's thread.
 bool face(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool wanted)
 {
-    struct Faced {
-        std::uintptr_t part = 0;
-        std::int32_t index = -1;
+    struct Faced : Kept {
         std::string answer; // the first function's, for the second
     };
     static std::optional<Faced> faced;
     if (!g_line->facing)
         return true;
     const auto& facing = *g_line->facing;
-    const std::uintptr_t part = objects::follow(ue, *g_host, pawn, facing.part);
-    if (faced && (faced->part != part || !objects::alive(ue, *g_host, faced->part, faced->index)))
+    const std::uintptr_t part = facing.part == "pawn" ? pawn : objects::follow(ue, *g_host, pawn, facing.part);
+    if (faced && (faced->object != part || !faced->alive(ue)))
         faced.reset();
     if (!part || faced.has_value() == wanted)
         return true;
@@ -308,27 +345,68 @@ bool face(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool wanted)
     if (const auto said = callOn(ue, part, facing.take, facing.args)) { // not taken: tried again at the next pass
         std::int32_t answer = 0;
         std::memcpy(&answer, said->data(), std::min(said->size(), sizeof(answer)));
-        faced = Faced{part, objects::indexOf(*g_host, part), std::to_string(answer)};
+        faced = Faced{Kept(part), std::to_string(answer)};
     }
     return true;
 }
 
+// The line's fields given their values while `wanted`, their own after; false when one is still to be given back. Looked at
+// again at each pass: the game may write one itself, or make the object it is in anew. The holder's thread.
+bool holdFields(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool wanted)
+{
+    struct Own {
+        std::uintptr_t address = 0; // 0: nothing of ours there
+        bool value = false;
+    };
+    static std::vector<Own> owns(g_line->held.size());
+    bool all = true;
+    for (std::size_t i = 0; i < owns.size(); ++i) {
+        const auto& held = g_line->held[i];
+        Own& own = owns[i];
+        if (!wanted && !own.address)
+            continue;
+        const auto at = objects::fieldAt(ue, *g_host, pawn, held.path);
+        const auto now = at && at->field.type == "BoolProperty" ? objects::boolAt(*g_host, at->address, at->field) : std::nullopt;
+        if (!now && wanted)
+            say("no " + held.path + " on the character");
+        if (now && wanted && (own.address != at->address || *now != held.value)) // the game's own, written since too
+            own = {at->address, *now};
+        if (!now || own.address != at->address) { // its object gone, ours with it
+            own = {};
+            continue;
+        }
+        const bool value = wanted ? held.value : own.value;
+        const bool good = *now == value || objects::putBool(*g_host, at->address, at->field, value);
+        if (good && !wanted)
+            own = {};
+        all = all && good;
+    }
+    return all;
+}
+
 std::atomic<bool> g_owed{false}; // something not given back to the game yet (its thread held): tried again
 
-// On the holder's thread: the head hidden before the view goes to the eyes, shown after it is back.
+// On the holder's thread: the head's parts hidden before the view goes to the eyes, shown after it is back. Its bone, missing
+// from every view, only while the view is at the eyes (a scene's camera shows the character whole).
 void pass(const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
-    const bool faced = face(ue, pawn, eyes().has_value());
+    const bool atEyes = eyes().has_value();
+    const bool faced = face(ue, pawn, atEyes);
+    const bool given = holdFields(ue, pawn, atEyes);
+    if (g_line->headless && atEyes)
+        hideBone(ue, objects::engineObject(ue, *g_host, pawn, "Mesh"));
+    const bool whole = atEyes || showBone(ue);
     const bool on = xm::modules::otherViewWanted();
     std::shared_ptr<Known> known = on ? find(ue, pawn) : nullptr;
-    if (known)
+    const bool hidden = known && !filmed(*known);
+    if (hidden)
         hideHead(ue, pawn);
     {
         const std::lock_guard lock(g_lock);
         g_known = known;
     }
-    const bool shown = known || showHead(ue);
-    g_owed = !faced || !shown;
+    const bool shown = hidden || showHead(ue);
+    g_owed = !faced || !given || !whole || !shown;
 }
 
 } // namespace
@@ -347,7 +425,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEye
                 continue;
             was = now;
             passedAt = GetTickCount64();
-            holder.run([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
+            holder.runSoon([](const xm::unreal::Reader& ue, std::uintptr_t pawn) {
                 pass(ue, pawn);
                 queued = false;
             });

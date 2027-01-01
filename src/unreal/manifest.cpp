@@ -31,6 +31,8 @@ constexpr std::pair<const char*, std::string ManifestDetect::*> kDetectPaths[] =
     {"stolen", &ManifestDetect::stolenPath}, {"locked", &ManifestDetect::lockedPath},
 };
 
+constexpr std::string_view kHeadless = "headless"; // a flag of the hold with eyes=
+
 // Words as an option lists them ("A,B").
 std::string withCommas(const std::vector<std::string>& words)
 {
@@ -2160,25 +2162,26 @@ std::optional<ManifestAttitude> attitudeOf(std::string_view rest)
     return read;
 }
 
-// <label> view=<slot> eyes=<bone>,<cm ahead>,<cm up> [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>]; none, `why` maybe saying more, when it does not read.
+// A hold line with eyes= (ManifestEyes), after its page; none, `why` maybe saying more, when it does not read.
 std::optional<ManifestEyes> eyesOf(std::string_view words, std::string& why)
 {
     constexpr int kMostSlots = 400;      // more functions than any player's class has
     constexpr double kFurthest = 50;     // cm: further from the head, no longer its eyes
     const auto line = syntax::setting(words, why);
-    if (!line || line->words.size() != 1 || !line->flags.empty())
+    if (!line || line->words.size() != 1 || line->flags.size() != line->flags.count(std::string(kHeadless)))
         return std::nullopt;
     for (const auto& [name, value] : line->options)
-        if (name != "view" && name != "eyes" && name != "hide" && name != "facing")
+        if (name != "view" && name != "eyes" && name != "hide" && name != "facing" && name != "with" && name != "unless")
             return std::nullopt;
-    ManifestEyes eyes{.label = line->words[0]};
+    ManifestEyes eyes{.label = line->words[0], .headless = !line->flags.empty()};
     const std::vector<std::string> place = syntax::listed(*line, "eyes");
     if (!readNumber(line->option("view"), eyes.slot) || eyes.slot < 0 || eyes.slot > kMostSlots || place.size() != 3 ||
         !readNumber(place[1], eyes.ahead) || !readNumber(place[2], eyes.up) || !(std::abs(eyes.ahead) <= kFurthest) || !(std::abs(eyes.up) <= kFurthest))
         return std::nullopt;
     eyes.bone = place[0];
     eyes.hidden = syntax::listed(*line, "hide");
-    if (line->options.contains("hide") && eyes.hidden.empty())
+    eyes.filmed = syntax::listed(*line, "unless");
+    if ((line->options.contains("hide") && eyes.hidden.empty()) || (line->options.contains("unless") && eyes.filmed.empty()))
         return std::nullopt;
     if (line->options.contains("facing")) {
         const std::vector<std::string> call = syntax::listed(*line, "facing");
@@ -2186,6 +2189,14 @@ std::optional<ManifestEyes> eyesOf(std::string_view words, std::string& why)
             return std::nullopt;
         eyes.facing = {.part = call[0], .take = call[1], .giveBack = call.back(), .args = {call.begin() + 2, call.end() - 1}};
     }
+    for (const std::string& word : syntax::listed(*line, "with")) {
+        const bool value = !word.starts_with('!');
+        eyes.held.push_back({value ? word : word.substr(1), value});
+        if (eyes.held.back().path.empty())
+            return std::nullopt;
+    }
+    if (line->options.contains("with") && eyes.held.empty())
+        return std::nullopt;
     return eyes;
 }
 
@@ -2276,7 +2287,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             std::string why;
             auto eyes = manifest.eyes ? std::nullopt : eyesOf(words, why);
             if (!eyes)
-                return bad("hold pausewand <label> view=<slot> eyes=<bone>,<cm ahead>,<cm up> [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>], once" + (why.empty() ? why : ": " + why));
+                return bad("hold pausewand <label> view=<slot> eyes=<bone>,<cm ahead>,<cm up> [+headless] [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>] [with=<bool>,!<bool>,...] [unless=<bool>,...], once" + (why.empty() ? why : ": " + why));
             manifest.eyes = std::move(eyes);
             continue;
         }
@@ -2916,6 +2927,8 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         text += std::format("fov {} {}\n", fov.objectClass, fov.field);
     if (const auto& eyes = manifest.eyes) {
         text += std::format("hold pausewand {} view={} eyes={},{},{}", labelWord(eyes->label), eyes->slot, eyes->bone, eyes->ahead, eyes->up);
+        if (eyes->headless)
+            text += std::format(" +{}", kHeadless);
         if (!eyes->hidden.empty())
             text += std::format(" hide=\"{}\"", withCommas(eyes->hidden));
         if (const auto& facing = eyes->facing) {
@@ -2924,6 +2937,14 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             words.push_back(facing->giveBack);
             text += std::format(" facing=\"{}\"", withCommas(words));
         }
+        if (!eyes->held.empty()) {
+            std::vector<std::string> words;
+            for (const auto& held : eyes->held)
+                words.push_back((held.value ? "" : "!") + held.path);
+            text += std::format(" with=\"{}\"", withCommas(words));
+        }
+        if (!eyes->filmed.empty())
+            text += std::format(" unless=\"{}\"", withCommas(eyes->filmed));
         text += "\n";
     }
     for (const ManifestEach& each : manifest.eaches) {

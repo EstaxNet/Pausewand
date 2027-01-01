@@ -811,21 +811,29 @@ struct ManifestSet {
     bool inExe() const { return objectClass == kInExecutable; }
 };
 
-// hold pausewand <label> view=<slot> eyes=<bone>,<ahead>,<up> [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>]:
+// hold pausewand <label> view=<slot> eyes=<bone>,<ahead>,<up> [+headless] [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>] [with=<bool>,!<bool>,...] [unless=<bool>,...]:
 // the world drawn from the character's eyes while on, in a game seen from behind them.
 struct ManifestEyes {
     std::string label;
     int slot = 0;                    // ULocalPlayer::GetViewPoint's, in the local player's virtual table
     std::string bone;                // the head's, in the character's body
     double ahead = 0, up = 0;        // cm from it to the eyes, along the look and across it
+    bool headless = false;           // that bone hidden, with all that follows it: a body of one piece
     std::vector<std::string> hidden; // the body's parts the character does not see, with what hangs on them
-    // The character made to face where they look: a part of theirs, its function called as the view goes to the eyes, and the
-    // one given its answer back after. Empty: the game does it, or not at all.
+    // The character made to face where they look: a part of theirs (or `pawn`), its function called as the view goes to the
+    // eyes, and the one given its answer back after (0 when it answers nothing). Empty: the game does it, or not at all.
     struct Facing {
         std::string part, take, giveBack;
         std::vector<std::string> args; // the first one's
     };
     std::optional<Facing> facing;
+    struct Held {
+        std::string path; // of a bool, from the character
+        bool value = true;
+    };
+    std::vector<Held> held;          // with=: given that value while the view is at the eyes, their own after
+    std::vector<std::string> filmed; // unless=: paths of bools from the character, the game's view while one is true (a dialogue it films
+                                     // without looking at something else)
 };
 
 // choice <label> <option> <class> <field> <value>: one option of a choice row, the set line its option gives while

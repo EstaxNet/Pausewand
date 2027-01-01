@@ -887,10 +887,25 @@ bool Holder::playerChanged(const Reader& ue) const
            });
 }
 
+void Holder::runSoonJobs(const Reader& ue)
+{
+    std::vector<Job> jobs;
+    {
+        const std::lock_guard waiting(jobsLock_);
+        if (soon_.empty() || playerChanged(ue)) // a load during the job before: left for the next pass, with its character
+            return;
+        jobs.swap(soon_);
+    }
+    for (const Job& job : jobs)
+        job(ue, pawn_);
+}
+
 void Holder::holdMeanwhile(const Reader& ue)
 {
-    if (std::chrono::steady_clock::now() - heldAt_ >= std::chrono::milliseconds(kPassMs) && !playerChanged(ue))
+    if (std::chrono::steady_clock::now() - heldAt_ >= std::chrono::milliseconds(kPassMs) && !playerChanged(ue)) {
         holdValues(ue, pawn_);
+        runSoonJobs(ue);
+    }
 }
 
 void Holder::loop()
@@ -905,9 +920,11 @@ void Holder::loop()
         const std::lock_guard guard(lock_);
         const float wantedSpeed = speed_ ? speed_() : 1.0f;
         std::vector<Job> jobs;
+        bool soon = false;
         {
             const std::lock_guard waiting(jobsLock_);
             jobs.swap(jobs_);
+            soon = !soon_.empty();
         }
         // Kept for a later pass, before those asked since: a request lost would never be asked again (who asks one waits
         // for its answer before the next).
@@ -919,7 +936,7 @@ void Holder::loop()
         // is looked for again at each new character, so that it is given back. A speed other than 1 keeps watching loads.
         // Not idle after a replace either: its items are looked for first. Nor with an off= or a +saved line: any load may
         // bring its number back. Nor before what the last switch turned off held is given back.
-        if (checked && !changed_ && lastMissing_.empty() && wantedSpeed == 1.0f && appliedSpeed == 1.0f && !speedAgain && jobs.empty() &&
+        if (checked && !changed_ && lastMissing_.empty() && wantedSpeed == 1.0f && appliedSpeed == 1.0f && !speedAgain && jobs.empty() && !soon &&
             std::ranges::none_of(items_, [](const auto& item) { return item->isOn() || item->toGiveBack() || (item->value && (item->value->off || item->value->saved)); }) &&
             std::ranges::none_of(retired_, [](const auto& item) { return item->grantedOn != 0; }))
             continue;
@@ -956,14 +973,20 @@ void Holder::loop()
         holdValues(*ue, pawn_);
 
         // What the menu asked (teleports): run now, with the character of now.
-        if (!jobs.empty()) {
-            if (processEventSlot_ >= 0 && hook(*ue))
-                for (const Job& job : jobs)
+        if (!jobs.empty() || soon) {
+            if (processEventSlot_ >= 0 && hook(*ue)) {
+                runSoonJobs(*ue);
+                for (const Job& job : jobs) {
                     job(*ue, pawn_);
-            else if (processEventSlot_ >= 0 && !hookFailed_)
+                    runSoonJobs(*ue);
+                }
+            } else if (processEventSlot_ >= 0 && !hookFailed_)
                 keepJobs(); // the detour is tried again in a moment
-            else
+            else {
+                const std::lock_guard waiting(jobsLock_);
+                soon_.clear(); // dropped as the others are: kept, they would be said again at each pass
                 access_.log("a request needs game functions, which cannot be called here");
+            }
         }
 
         // The game's speed: one call when it changes, and after a load; a failure is logged, not retried, but for a game

@@ -67,6 +67,12 @@ bool spells(std::string_view word, std::string_view name);
 // is many reads).
 std::optional<xm::unreal::Field> fieldOf(const xm::unreal::Reader& ue, std::uintptr_t structure, std::string_view name);
 
+// Where `object` keeps a field the engine itself declares, 0 without one: of the classes that have one of that name, the
+// furthest up. A game's class may give a field of its own the name of one above it ("Mesh"), which fieldOf finds first.
+std::uintptr_t engineFieldAddress(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& name);
+// The object such a field holds; 0 without one.
+std::uintptr_t engineObject(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, const std::string& name);
+
 // Where these offsets lead from `object`, each but the last a pointer followed (what the engine does not describe); 0 when
 // a pointer leads nowhere.
 std::uintptr_t addressThrough(const PwHost& host, std::uintptr_t object, const std::vector<std::int32_t>& offsets);
@@ -90,7 +96,7 @@ std::vector<std::uintptr_t> namedEntries(const xm::unreal::Reader& ue, const PwH
 
 // Where a path of fields ("Interaction/State", "Config.Item") ends from `object`: the address of the last field; a
 // field before a '/' holds an object, before a '.' a structure the next is in; the last may be a map's entry, by its
-// byte or int key ("Stats/Stats[1]", a float), or an array's object by its place ("Presets[2]"). Several paths, '|': the
+// byte or int key ("Stats/Stats[1]", a float); any may be an array's object by its place ("Presets[2]/Name"). Several paths, '|': the
 // first the object has. 0 if a step is missing.
 std::uintptr_t fieldAddress(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path);
 // The same, with the last field itself (its type, its size); none if a step is missing.
@@ -105,6 +111,8 @@ std::optional<float> numberOf(const xm::unreal::Reader& ue, const PwHost& host, 
 // A bool field's value, its place given without the byte its bit is in; none if unread. Its whole byte when its bit was not
 // read: not for one sharing its byte with others.
 std::optional<bool> boolAt(const PwHost& host, std::uintptr_t address, const xm::unreal::Field& field);
+// The same field given a value, its byte's other bits kept; false when it could not be (its bit not read, or the memory).
+bool putBool(const PwHost& host, std::uintptr_t address, const xm::unreal::Field& field, bool value);
 
 // A manifest's path of fields joined by dots ("Sets[].Items[].MostHeld"): its steps, in order.
 std::vector<std::string> pathSteps(std::string_view path);

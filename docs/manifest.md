@@ -758,7 +758,7 @@ Needs Pausewand 0.2.2 (`requires 0.2.2`).
 ## First person in a game seen from behind
 
 ```
-hold pausewand <label> view=<slot> eyes=<bone>,<cm ahead>,<cm up> [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>]
+hold pausewand <label> view=<slot> eyes=<bone>,<cm ahead>,<cm up> [+headless] [hide=<part>,...] [facing=<part>,<function>,<arguments>,<function>] [with=<bool>,!<bool>,...] [unless=<bool>,...]
 ```
 
 A choice on the Pausewand page between third person, the game's own and the first shown, and first person: the world drawn from
@@ -774,9 +774,20 @@ character (a dialogue, a cutscene, a free camera).
 `hide` names components of the character (a head of its own, a helmet), hidden from the player's view with everything hung
 on them, their shadow kept; shown again in third person.
 
+`+headless` is for a body of one piece, whose head is no component of its own: the bone `eyes` names is hidden, with
+everything that follows it (the head, its hair, a helmet), its shadow too; shown again in third person.
+
 `facing` is for a character who turns to where they walk rather than to where the player looks: a part of theirs (a path
-from the character), the function called on it as the view goes to the eyes with its arguments, and the one called with what
-the first answered as the view goes back.
+from the character, or `pawn`, the character), the function called on it as the view goes to the eyes with its arguments,
+and the one called with what the first answered (0 when it answers nothing) as the view goes back.
+
+`with` does the same through fields: bools, paths from the character, held true (false after a `!`) while the view is at
+the eyes, and given their own value back after. The engine's `with=bUseControllerRotationYaw` turns many characters with
+the look. One whose animation then keeps the feet where they were (a root offset) needs that turned off too, in its
+animation instance: `Mesh/LinkedInstances[0]/<bool>`.
+
+`unless` is for a game that films a dialogue while still looking at the character: the fields, paths from the character, that are
+true meanwhile. The view is the game's while one of them is.
 
 ```
 hold pausewand "View" view=60 eyes=head,12,8 hide="Long Hair,Helmet" facing=Movement,PushTurn,2,1,PopTurn
