@@ -9,6 +9,8 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+## [0.11.5] - 2027-01-02
+
 ### Added
 
 - View, a choice between first and third person on the Pausewand tab, the game's own at first, for the games whose manifest gives the other one.
