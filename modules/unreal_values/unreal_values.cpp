@@ -43,6 +43,7 @@
 #include "../common/module.hpp"
 #include "../common/page_rows.hpp"
 #include "../common/stored.hpp"
+#include "other_build.hpp"
 #include "camera.hpp"
 #include "positions.hpp"
 #include "unreal/calls.hpp"
@@ -71,6 +72,7 @@
 #include <thread>
 #include <unordered_map>
 #include <map>
+#include <set>
 #include <unordered_set>
 #include <vector>
 
@@ -657,21 +659,29 @@ void addPictureRows(const PwHost* host, const std::vector<xm::ManifestSet>& fovs
     fov::start(host, *g_holder, fovs, switchOf(host, own, bars, "")); // the row the lines above made
 }
 
-// Whether the game running is the build its manifest was made on: its addresses in the executable hold for that one only.
-bool onItsBuild(const xm::Manifest& manifest)
-{
-    return xm::exeBuild(xm::modules::executablePath()) == manifest.build;
-}
+using xm::modules::astrayIn;
 
-// The each lines, without those calling the executable's own code when the game is another build.
+// The each lines, without those calling the executable's own code when its address is another build's.
 std::vector<xm::ManifestEach> callableEaches(const xm::Manifest& manifest)
 {
     std::vector<xm::ManifestEach> lines = manifest.eaches;
-    if (std::ranges::any_of(lines, &xm::ManifestEach::native) && !onItsBuild(manifest)) {
-        const std::size_t left = std::erase_if(lines, [](const xm::ManifestEach& line) { return line.native(); });
+    const auto astray = astrayIn(manifest);
+    const std::size_t left = std::erase_if(lines, [&](const xm::ManifestEach& line) {
+        return line.native() && (astray(line.function) || std::ranges::any_of(line.onArgs, astray) ||
+                                 (line.loot && std::ranges::any_of(line.loot->words, astray)));
+    });
+    if (left)
         say(std::format("{} each lines left out, their code's address in the executable made on another build", left));
-    }
     return lines;
+}
+
+// Tells whether a hold or choice line's value lies in the executable at an address that does not hold in the build running:
+// it would lead to something else.
+auto astrayValueIn(const xm::Manifest& manifest)
+{
+    return [astray = astrayIn(manifest)](const auto& value) {
+        return value.inExe() && astray(std::format("{} {}", xm::kInExecutable, value.field)); // as its line writes it
+    };
 }
 
 // The values that can be held: one with a maximum or a number. A scale's or a chosen rate's points to its factor, one per
@@ -681,12 +691,12 @@ std::vector<xm::ManifestValue> heldValues(const xm::Manifest& manifest)
     static std::deque<float> factors; // the values point to them
     std::unordered_map<std::string, float*> factorOf;
     std::vector<xm::ManifestValue> values;
-    const bool itsBuild = std::ranges::none_of(manifest.values, &xm::ManifestValue::inExe) || onItsBuild(manifest);
+    const auto astray = astrayValueIn(manifest);
     int leftOut = 0;
     for (const xm::ManifestValue& value : manifest.values) {
         if (value.maxField.empty() && !value.constant)
             continue;
-        if (value.inExe() && !itsBuild) { // its address would lead to something else
+        if (astray(value)) {
             ++leftOut;
             continue;
         }
@@ -967,15 +977,16 @@ void addInventory(const PwHost* host, const xm::Manifest& manifest)
 }
 
 // The game's build compared with the manifest's. The one it was made on: whether its line names the public version, given
-// to the menu. Another one (a game updated since): said once, nothing turned off; what no longer works is greyed out as
-// it is found missing.
+// to the menu. Another one (a game updated since), unless all it names in the executable was found there: said once,
+// nothing turned off; what no longer works is greyed out as it is found missing.
 bool tellBuild(const PwHost* host, const xm::Manifest& manifest)
 {
     if (manifest.build.empty())
         return false;
     const std::string build = xm::exeBuild(xm::modules::executablePath());
-    if (build != manifest.build) {
-        say(std::format("game updated since its manifest: made on build {}, running {}", manifest.build, build));
+    if (build != manifest.build || !manifest.lost.empty()) {
+        if (build != manifest.build) // else said already, as it was read for this build
+            say(std::format("game updated since its manifest: made on build {}, running {}", manifest.build, build));
         host->notify(xm::tr("This game was updated since its menu was made: what no longer works is greyed out"));
         return false;
     }
@@ -985,43 +996,43 @@ bool tellBuild(const PwHost* host, const xm::Manifest& manifest)
     return true;
 }
 
-// The manifest's mark lines; made on another build of the game, a title read through a table of the executable is left out,
+// The manifest's mark lines; when its address is another build's, a title read through a table of the executable is left out,
 // and what is held no longer asked: the point is still marked, by its line's label. A line choosing by a name read there
 // is left out whole: a later line marks what it would have.
 std::vector<xm::ManifestDetect> detectsOf(const xm::Manifest& manifest)
 {
     std::vector<xm::ManifestDetect> detects = manifest.detects;
-    if (std::ranges::none_of(detects, xm::needsExe) || onItsBuild(manifest))
-        return detects;
+    const auto unreadable = [astray = astrayIn(manifest)](const std::string& path) { return xm::numberedText(path) && astray(path); };
     for (xm::ManifestDetect& line : detects)
-        if (xm::numberedText(line.titlePath)) {
+        if (unreadable(line.titlePath)) {
             line.titlePath.clear();
             line.held = false;
         }
-    std::erase_if(detects, xm::needsExe);
+    std::erase_if(detects, [&](const xm::ManifestDetect& line) {
+        return std::ranges::any_of(line.conditions, [&](const auto& condition) { return unreadable(condition.path); });
+    });
     return detects;
 }
 
-// The manifest's choice lines, without the rows that have one in the executable when the game is another build: its
-// address would lead to something else, and a row is never set in part.
+// The manifest's choice lines, without the rows that have one in the executable whose address is another build's: it
+// would lead to something else, and a row is never set in part.
 std::vector<xm::ManifestChoice> choicesOf(const xm::Manifest& manifest)
 {
     std::vector<xm::ManifestChoice> choices = manifest.choices;
-    const auto inExe = [](const xm::ManifestChoice& choice) { return choice.set.inExe(); };
-    if (std::ranges::any_of(choices, inExe) && !onItsBuild(manifest))
-        say(std::format("{} choice lines left out, their rows' addresses in the executable made on another build",
-                        std::erase_if(choices, [&](const xm::ManifestChoice& choice) {
-                            return std::ranges::any_of(manifest.choices, [&](const xm::ManifestChoice& other) {
-                                return inExe(other) && other.set.label == choice.set.label;
-                            });
-                        })));
+    const auto astray = astrayValueIn(manifest);
+    std::set<std::string> rows; // left out whole
+    for (const xm::ManifestChoice& choice : choices)
+        if (astray(choice.set))
+            rows.insert(choice.set.label);
+    if (const std::size_t left = std::erase_if(choices, [&](const xm::ManifestChoice& choice) { return rows.contains(choice.set.label); }))
+        say(std::format("{} choice lines left out, their rows' addresses in the executable made on another build", left));
     return choices;
 }
 
-// The hostiles line's native function; none when the game is another build: its address would call something else.
+// The hostiles line's native function; none when its address is another build's: it would call something else.
 std::optional<xm::ManifestAttitude> attitudeOf(const xm::Manifest& manifest)
 {
-    if (!manifest.attitude || onItsBuild(manifest))
+    if (!manifest.attitude || (xm::modules::onItsBuild(manifest) && !std::ranges::contains(manifest.lost, manifest.attitude->function)))
         return manifest.attitude;
     say("the hostiles line left out, its function's address made on another build");
     return std::nullopt;
@@ -1031,7 +1042,7 @@ std::optional<xm::ManifestAttitude> attitudeOf(const xm::Manifest& manifest)
 
 PW_EXPORT bool pw_module_start(const PwHost* host)
 {
-    const xm::Manifest* manifest = xm::modules::startModule(host, "", xm::parseManifest, xm::modules::anyManifest);
+    const xm::Manifest* manifest = xm::modules::startModule(host, "", xm::modules::parseForThisBuild, xm::modules::anyManifest);
     if (!manifest)
         return false;
     calls::setWarn(say); // before the detour runs: a game call that does not come back is said in the log

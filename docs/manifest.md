@@ -1384,6 +1384,27 @@ just turned on, or a game just updated, may show its screens once more. The sign
 jump written there lands): found in an updated game, it then tells that they are still the same. The same lines and the same file serve
 the [REDengine 3](redengine3.md), [REDengine 4](redengine4.md) and [CryEngine](cryengine.md) kits.
 
+## Another build of the game
+
+```
+base Prices exe=0x1234560 disp=1 next=5 then=17 E8 ?? ?? ?? ?? 33 C0 8B 4A 60
+base Take exe=0x234560 +code 40 55 53 48 83 EC 60 8B 51 1C 4C 8D 05 ?? ?? ?? ?? 45 33 C9
+```
+
+- `base <name> exe=0x<address> [then=<n>] [disp=<n>] [next=<n>] [+code] <signature>`: how to find again an address of the executable that other
+  lines name (`exe:0x...`, `exe +0x...`, `exe 0x...`, `{exe>+0x...}`, `@0x...`, `entries=0x...`).
+
+Such an address holds for the `build` line's build alone: an update moves it, and the executable another store sells is another build of the
+same version. When the one running is not that build, the signatures are looked for as the game starts, and the manifest is read with the
+addresses found; a line whose address is not found is left out, as all of them are without these base lines. Nothing is looked for on the
+build line's build.
+
+`+code`: the match itself (a function). Without it, the address the instruction there reads: its displacement `disp` bytes in (3), its end
+`next` bytes in (7). `then=<n>`: that address is code too, which reads the one wanted by a displacement `n` bytes in: for a table read only by
+a small function the compiler repeats for each table, told from the others by who calls it. The signature must be there once only: put `??` on
+calls and displacements, which change from one build to the next, and keep the offsets read near, which tell that it is the right place.
+Once a manifest has one of these lines, each address it names needs its own: one forgotten is refused as the manifest is read.
+
 ## The title screen
 
 ```

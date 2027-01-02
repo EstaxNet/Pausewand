@@ -999,6 +999,18 @@ struct ManifestCondition {
     std::string function;    // a function returning a bool, or a field
 };
 
+// base <name> exe=0x<address> [then=<n>] [disp=<n>] [next=<n>] [+code] <signature>: how to find again, in another build of
+// the game (an update, another store's), an address of the executable that other lines name. The signature is a base
+// line's, and must be there once only; then=<n>: what it leads to is code too, itself reading the address by a
+// displacement n bytes in (a small function repeated for each table is told from the others by who calls it). On another
+// build than the build line's, every line naming the address is read with the one found there; without it, it is left out.
+// With one such line, every address of the executable the manifest names needs its own.
+//     base Prices exe=0x1234560 disp=1 next=5 then=17 E8 ?? ?? ?? ?? 33 C0 8B 4A 60
+struct ExeBase : memory::Base {
+    std::uint32_t address = 0; // in the build line's build
+    std::optional<int> then;
+};
+
 struct Manifest : syntax::ManifestHeader {
     int processEventSlot = -1; // -1: not given
     // movekeys inputsettings: the free camera and flying read the player's keys from the input settings' axis and
@@ -1015,6 +1027,8 @@ struct Manifest : syntax::ManifestHeader {
     std::optional<ManifestHostiles> hostiles;
     std::optional<ManifestAttitude> attitude; // a hostiles line of the native form
     memory::StartPatches startPatches; // base and patch lines: the menu's own page's switches
+    std::vector<ExeBase> exeBases; // base lines with exe=
+    std::vector<std::uint32_t> lost; // read for another build (movedTo): what stands for the addresses not found there
     std::optional<ManifestArtwork> artwork;
     std::vector<ManifestWorldMap> worldMaps; // the Map tab's layers, in the order of their lines
     std::optional<ManifestMarker> marker;
@@ -1084,7 +1098,13 @@ struct Manifest : syntax::ManifestHeader {
 
 // nullopt and `error` set ("line 4: ...") if a line is malformed.
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error);
-// The manifest as text, read back identically by parseManifest. `header` lines are written first, as comments.
+
+// The manifest's text with the addresses of the executable it names written as those `found` gives for them.
+std::string movedTo(std::string_view text, const std::map<std::uint32_t, std::uint32_t>& found);
+// Whether words of a line name an address that was not found in the build the manifest is read for.
+bool namesLost(const Manifest& manifest, std::string_view words);
+// The manifest as text, read back identically by parseManifest, but for its base and patch lines, which are not written.
+// `header` lines are written first, as comments.
 std::string toText(const Manifest& manifest, const std::vector<std::string>& header = {});
 // One "hold" line (a value, or with +effect or +grant an effect), without its end of line.
 std::string toLine(const ManifestValue& value);

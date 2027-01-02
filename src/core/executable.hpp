@@ -92,4 +92,20 @@ inline std::uintptr_t find(std::uintptr_t base, std::string_view signature)
     return reinterpret_cast<std::uintptr_t>(found);
 }
 
+// The signature's only match in the module's code; 0 without one, or with a second: nothing tells which is meant.
+inline std::uintptr_t findOnly(std::uintptr_t base, std::string_view signature)
+{
+    const std::vector<int> pattern = parsePattern(signature);
+    const std::uint8_t* found = nullptr;
+    bool twice = false;
+    if (base && !pattern.empty())
+        eachCodeRegion(base, [&](std::span<const std::uint8_t> code) {
+            const std::uint8_t* const first = findPattern(code, pattern);
+            twice = first && (found || findPattern(code.subspan(static_cast<std::size_t>(first - code.data()) + 1), pattern));
+            found = first ? first : found;
+            return twice;
+        });
+    return twice ? 0 : reinterpret_cast<std::uintptr_t>(found);
+}
+
 } // namespace xm::executable

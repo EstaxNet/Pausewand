@@ -54,6 +54,7 @@
 #include "../modules/common/map_page.hpp"
 #include "../modules/common/map_tiles.hpp"
 #include "../modules/common/overlay_rules.hpp"
+#include "../modules/unreal_values/other_build.hpp"
 #include "../modules/common/action_choice.hpp"
 #include "core/lower_case.hpp"
 #include "core/text_pieces.hpp"
@@ -5672,7 +5673,8 @@ static void memoryManifest()
     CHECK(!memoryLines("show Runes int Nowhere 8\n") && error.contains("no base line names Nowhere"));
     CHECK(!memoryLines("base Data 48 8B\n") && error.contains("beyond the signature"));
     CHECK(!memoryLines("base Data 48 ZZ 05 ?? ?? ?? ??\n") && error.contains("hexadecimal"));
-    CHECK(!memoryLines("base Data next=16 48 8B 05 ?? ?? ?? ??\n") && error.contains("0 to 15"));
+    CHECK(!memoryLines("base Data next=16 48 8B 05 ?? ?? ?? ??\n") && !memoryLines("base Data next=6 48 8B 05 ?? ?? ?? ??\n") && error.contains("4 to 8 bytes past disp"));
+    CHECK(memoryLines("base Data disp=20 next=24 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 48 8B 05 ?? ?? ?? ??\n"));
     CHECK(!memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nbase Data 48 8B 0D ?? ?? ?? ??\n") && error.contains("given twice"));
     const auto bits = memoryLines("base Data 48 8B 05 ?? ?? ?? ??\nhold Fly Data 120 48 1B3 bit:0\nhold Ghost Data 58 F0 bit:3\nhold Both Data 19B bit:0,1\n");
     CHECK(bits && bits->holds.at(0).bits == 0x01 && bits->holds[1].bits == 0x08 && bits->holds[2].bits == 0x03 &&
@@ -7856,6 +7858,128 @@ std::set<std::string> g_tilePictures; // what the fake host below keeps
 int g_tilesForgotten = 0;
 
 // What the game does before its first picture: the lines read by each kit, what is kept of them, the code written.
+// The addresses of the executable a manifest names, found again in another build by its exe= base lines.
+// The exe= base lines of a manifest whose lines name three addresses of the executable.
+const std::string kExeHead = "game G\nexe G.exe\nengine unreal5\nbuild 12345678-1000\n";
+const std::string kExeUsed = "hold Weight exe +0xABCD00>+0x20 float =100\nchoice Prices factors=1,2 exe 0xABCD80[/24].0x8>0x80:float\n"
+                             "hostiles +0x120>+0x40 exe:0x1234 enemies=-500\n";
+const std::string kExeBases = "base Overload exe=0xABCD00 disp=1 next=5 then=17 E8 ?? ?? ?? ?? 33 C0\n"
+                              "base Economy exe=0xABCD80 48 8B 05 ?? ?? ?? ??\nbase Attitude exe=0x1234 +code 40 53\n";
+
+void exeBaseLines()
+{
+    std::string error;
+    const auto manifest = xm::parseManifest(kExeHead + kExeBases + kExeUsed, error);
+    CHECK(manifest && manifest->exeBases.size() == 3 && manifest->startPatches.bases.empty());
+    if (!manifest)
+        return;
+    const xm::ExeBase& first = manifest->exeBases[0];
+    CHECK(first.name == "Overload" && first.address == 0xABCD00 && first.displacement == 1 && first.next == 5 && first.then == 17 &&
+          first.signature == "E8 ?? ?? ?? ?? 33 C0" && !first.code && manifest->exeBases[2].code && !manifest->exeBases[1].then);
+    CHECK(xm::parseManifest(kExeHead + kExeUsed, error)); // none at all: these lines hold for the build line's build alone
+    for (const auto& [lines, why] : {std::pair<std::string, const char*>{kExeUsed + "base Overload exe=0xABCD00 48 8B 05 ?? ?? ?? ??\n", "has no base line"},
+                                     {kExeUsed + kExeBases + "base More exe=0xABCD40 48 8B 05 ?? ?? ?? ??\n", "no line names exe=0xABCD40"},
+                                     {kExeUsed + kExeBases + "base Twice exe=0xABCD00 48 8B 05 ?? ?? ?? ??\n", "given twice"},
+                                     {kExeUsed + kExeBases + "base Economy exe=0xABCD40 48 8B 05 ?? ?? ?? ??\n", "given twice"},
+                                     {kExeUsed + "base Overload exe=0xABCD00 then=256 48 8B 05 ?? ?? ?? ??\n", "0 to 255"},
+                                     {kExeUsed + "base Overload exe=ABCD00 48 8B 05 ?? ?? ?? ??\n", "exe=0x<address>"},
+                                     {kExeUsed + "base Overload exe=0x0 48 8B 05 ?? ?? ?? ??\n", "exe=0x<address>"}})
+        CHECK(!xm::parseManifest(kExeHead + lines, error) && error.contains(why));
+}
+
+// A manifest's text for another build: every way a line writes an address, the one not found left as it was.
+void exeAddressesMoved()
+{
+    std::string error;
+    const std::string written = "each A B exe:0x1234 with=exe:0xABCD00,{exe>+0xABCD00>+0x20} entries=0xABCD80&0xFF[8/96].0x8 id=+0x38@0xABCD80/32";
+    CHECK(xm::movedTo(written, {{0xABCD80, 0xBBCD80}, {0x1234, 0x5678}, {0x38, 0x99}, {0x20, 0x99}, {0x8, 0x99}}) ==
+          "each A B exe:0x5678 with=exe:0xABCD00,{exe>+0xABCD00>+0x20} entries=0xBBCD80&0xFF[8/96].0x8 id=+0x38@0xBBCD80/32");
+    const std::string wrapped = "hold Weight exe\n  +0xABCD00>+0x20 float =100\r\n" // lines going on in the next
+                                "choice Prices factors=1,2 exe\r\n\t0xABCD80[/24].0x8>0x80:float\n";
+    CHECK(xm::movedTo(wrapped, {{0xABCD00, 0xBBCD00}, {0xABCD80, 0xBBCD80}}) ==
+          "hold Weight exe\n  +0xBBCD00>+0x20 float =100\r\nchoice Prices factors=1,2 exe\r\n\t0xBBCD80[/24].0x8>0x80:float\n");
+    CHECK(!xm::parseManifest(kExeHead + "base Overload exe=0xABCD00 48 8B 05 ?? ?? ?? ??\n" + wrapped, error) && error.contains("0xABCD80, an address"));
+    auto moved = xm::parseManifest(xm::movedTo(kExeHead + kExeBases + kExeUsed, {{0xABCD80, 0xBBCD80}, {0x1234, 0x5678}}), error);
+    CHECK(moved && moved->attitude->function == 0x5678 && moved->choices[0].set.field.starts_with("0xBBCD80[") &&
+          moved->values[0].field.starts_with("+0xABCD00>"));
+    if (moved) {
+        moved->lost = {0xABCD00};
+        CHECK(xm::namesLost(*moved, "exe +0xABCD00>+0x20") && xm::namesLost(*moved, "limit={exe>+0xABCD00>+0x20}"));
+        CHECK(!xm::namesLost(*moved, "exe 0xBBCD80[/24].0x8") && !xm::namesLost(*moved, "+0xABCD00>+0x20")); // a path from something else
+    }
+
+}
+
+// In a program laid out as Windows loads one: a page of headers, one of code. Calls lead to a small function, which reads
+// the address looked for; a signature there twice leads nowhere, nor one leading out of the program.
+void exeBasesFound()
+{
+    std::string error;
+    const auto manifest = xm::parseManifest(kExeHead + kExeBases + kExeUsed, error);
+    constexpr std::size_t kPage = 4096;
+    auto* const image = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * kPage, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    CHECK(manifest && image);
+    if (!manifest || !image)
+        return;
+    reinterpret_cast<IMAGE_DOS_HEADER*>(image)->e_lfanew = 0x80;
+    auto* const headers = reinterpret_cast<IMAGE_NT_HEADERS64*>(image + 0x80);
+    headers->FileHeader.NumberOfSections = 1;
+    headers->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
+    headers->OptionalHeader.SizeOfImage = 2 * kPage;
+    IMAGE_SECTION_HEADER& section = *IMAGE_FIRST_SECTION(headers);
+    section.VirtualAddress = kPage, section.Misc.VirtualSize = kPage, section.Characteristics = IMAGE_SCN_MEM_EXECUTE;
+    // The displacement after the bytes.
+    const auto write = [&](std::size_t at, std::initializer_list<std::uint8_t> bytes, std::int32_t displacement) {
+        std::ranges::copy(bytes, image + at);
+        std::memcpy(image + at + bytes.size(), &displacement, sizeof displacement);
+    };
+    write(0x1100, {0xE8}, 0x1200 - 0x1105);            // a call, and what follows it
+    image[0x1105] = 0x33, image[0x1106] = 0xC0;
+    write(0x120E, {0x48, 0x8D, 0x0D}, 0x1800 - 0x1215); // 17 bytes into the function called
+    write(0x1300, {0x48, 0x8B, 0x05}, 0x7000);
+    image[0x1400] = image[0x1500] = 0x40, image[0x1401] = image[0x1501] = 0x53;
+    const auto at = reinterpret_cast<std::uintptr_t>(image);
+    const auto& lines = manifest->exeBases;
+    CHECK(xm::modules::foundIn(at, lines[0]) == 0x1800u);
+    CHECK(!xm::modules::foundIn(at, lines[1]) && !xm::modules::foundIn(at, lines[2]));
+    image[0x1501] = 0; // now there once
+    CHECK(xm::modules::foundIn(at, lines[2]) == 0x1400u);
+    image[0x1210] = 0xC1; // the function called reads nothing there any more
+    CHECK(!xm::modules::foundIn(at, lines[0]));
+    VirtualFree(image, 0, MEM_RELEASE);
+}
+
+// This program as another build: a function found where the address not found lay in the manifest's own build.
+void readForAnotherBuild()
+{
+    std::string error;
+    PwHost log{};
+    log.log = [](const PwHost*, const char*) {};
+    const PwHost* const before = std::exchange(xm::modules::g_host, &log);
+    const std::uintptr_t program = xm::executable::base();
+    const auto* const code = reinterpret_cast<const std::uint8_t*>(&readForAnotherBuild);
+    const auto here = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(code) - program);
+    std::string signature;
+    for (int i = 0; i < 64; ++i)
+        signature += std::format(" {:02X}", code[i]);
+    const auto other = xm::modules::parseForThisBuild(
+        std::format("game G\nexe {}\nengine unreal5\nbuild 12345678-1000\nhold Weight exe +0x{:X}>+0x20 float =100\n"
+                    "hostiles +0x120>+0x40 exe:0x1234 enemies=-500\nbase Found exe=0x1234 +code{}\n"
+                    "base Lost exe=0x{:X} 48 8B 05 ?? ?? ?? ?? 01 23 45 67 89 AB CD EF\n",
+                    xm::modules::executablePath().filename().string(), here, signature, here),
+        error);
+    CHECK(other && other->attitude->function == here && other->lost.size() == 1 && !std::ranges::contains(other->lost, here) &&
+          xm::namesLost(*other, "exe " + other->values[0].field) && other->build != "12345678-1000");
+    xm::modules::g_host = before;
+    if (!other)
+        return;
+    const std::string found = std::format("exe:0x{:X}", here);
+    CHECK(!xm::modules::astrayIn(*other)(found) && xm::modules::astrayIn(*other)("exe " + other->values[0].field));
+    xm::Manifest notRead = *other;
+    notRead.build = "12345678-1000"; // one without exe= bases: none of its addresses holds here
+    CHECK(xm::modules::astrayIn(notRead)(found));
+}
+
 void startPatches()
 {
     std::string error;
@@ -8180,6 +8304,10 @@ int main()
     thirdPerson();
     mapTileBudget();
     startPatches();
+    exeBaseLines();
+    exeAddressesMoved();
+    exeBasesFound();
+    readForAnotherBuild();
 
     std::printf(failures ? "%d failure(s)\n" : "core tests ok\n", failures);
     return failures != 0;

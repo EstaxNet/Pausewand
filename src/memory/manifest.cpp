@@ -27,7 +27,8 @@ std::optional<TableField> tableFieldOf(std::string_view word); // below, with th
 
 namespace {
 
-constexpr int kMostInstruction = 15; // an x86 instruction's most bytes: disp and next point inside one
+constexpr int kDisplacementBytes = 4;
+constexpr int kMostAfter = 4; // bytes an instruction may have past its displacement: a number of its own
 
 // The whole text as a number of that type, in that base ("C", "-3", "0.5"); nothing for anything else.
 template <typename Number>
@@ -411,18 +412,20 @@ std::optional<Base> baseOf(const std::string& rest, const std::vector<Base>& bas
     for (auto [name, field] : {std::pair{"disp", &Base::displacement}, std::pair{"next", &Base::next}})
         if (const std::string option = row->option(name); !option.empty()) {
             const auto number = wholeNumber<int>(option);
-            if (!number || *number < 0 || *number > kMostInstruction) {
-                why = std::string(name) + " is a number of bytes, 0 to 15";
+            if (!number || *number < 0) {
+                why = std::string(name) + " is a number of bytes";
                 return std::nullopt;
             }
             base.*field = *number;
         }
     const std::vector<int> pattern = parsePattern(base.signature);
-    constexpr int kDisplacementBytes = 4;
+    const int after = base.next - base.displacement - kDisplacementBytes;
     if (pattern.empty())
         why = "the signature is hexadecimal bytes and ??";
     else if (!base.code && base.displacement + kDisplacementBytes > static_cast<int>(pattern.size()))
         why = "the displacement lies beyond the signature";
+    else if (!base.code && (after < 0 || after > kMostAfter))
+        why = "next is where the displacement's instruction ends, 4 to 8 bytes past disp";
     else if (std::ranges::any_of(bases, [&](const Base& other) { return other.name == base.name; }))
         why = base.name + " given twice";
     else

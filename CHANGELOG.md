@@ -22,6 +22,9 @@ date; until then, everything is under "Unreleased".
 - REDengine 3 kit: the world can be seen from the character's eyes in a game seen from behind them (`hold pausewand` with `eyes=`), what they wear on the head not drawn (`hide=`) and their body following the look once still (`still=` and `turn=`).
 - Memory kit: the world can be seen from the character's eyes in a game seen from behind them (`hold pausewand` with `shown=` and `eyes=`), their head not drawn (`hide=`, `masks=`), their body facing the look (`turn=`), the camera no longer trailing behind them (`follow=`) nor making what is near fade (`fades=`).
 - REDengine 4 kit: `<object>.swap($held, $other)` in a row's calls puts another object where one is held.
+- Unreal kit: `base` lines with `exe=` find again the addresses of the executable a manifest names when the game runs
+  as another build than its own, an update or another store's executable: the lines that were left out there work, and
+  nothing is said of an update when all are found.
 
 ## [0.11.4] - 2026-12-31
 

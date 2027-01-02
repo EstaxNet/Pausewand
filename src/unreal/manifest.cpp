@@ -2310,7 +2310,104 @@ std::optional<ManifestEnemies> enemiesOf(const std::string& rest)
     return good ? std::optional(std::move(enemies)) : std::nullopt;
 }
 
+constexpr std::string_view kHexDigits = "0123456789ABCDEFabcdef";
+constexpr std::string_view kSpaces = " \t\r\n"; // a line may go on in the next one
+
+// Whether the text ends with that word, one space or more after it.
+bool endsWithWord(std::string_view text, std::string_view word)
+{
+    const std::string_view written = text.substr(0, text.find_last_not_of(kSpaces) + 1);
+    return written.size() < text.size() && written.ends_with(word) &&
+           (written.size() == word.size() || kSpaces.contains(written[written.size() - word.size() - 1]));
+}
+
+// Each address of the executable in words of the manifest, as every line writes one ("exe:0x..", "{exe>+0x..", "@0x..",
+// "entries=0x..", "exe=0x..", the word exe then "0x.." or "+0x.."): `visit(where its digits start, how many, the address)`.
+template <typename Visit>
+void eachExeAddress(std::string_view words, Visit visit)
+{
+    constexpr std::array<std::string_view, 5> kBefore{"exe:", "exe>", "@", "entries=", "exe="};
+    constexpr std::string_view kHex = "0x";
+    for (std::size_t at = 0; (at = words.find(kHex, at)) != std::string_view::npos;) {
+        std::string_view before = words.substr(0, at);
+        const std::size_t digits = at + kHex.size();
+        at = std::min(words.find_first_not_of(kHexDigits, digits), words.size());
+        if (before.ends_with('+'))
+            before.remove_suffix(1);
+        const bool inExe = endsWithWord(before, kInExecutable) ||
+                           std::ranges::any_of(kBefore, [&](std::string_view mark) { return before.ends_with(mark); });
+        std::uint32_t address = 0;
+        if (inExe && readNumber(words.substr(digits, at - digits), address, 16))
+            visit(digits, at - digits, address);
+    }
+}
+
+std::optional<ExeBase> exeBaseOf(const std::string& rest, const std::vector<ExeBase>& before, std::string& why)
+{
+    constexpr std::string_view kAddress = "exe=0x", kThen = "then=";
+    constexpr int kFurthest = 255; // bytes into a function
+    ExeBase line;
+    std::string others; // a base line's own words
+    for (const std::string& word : syntax::wordsOf(rest)) {
+        if (word.starts_with(kAddress)) {
+            if (!readNumber(std::string_view(word).substr(kAddress.size()), line.address, 16))
+                return std::nullopt;
+        } else if (word.starts_with(kThen)) {
+            if (!readNumber(std::string_view(word).substr(kThen.size()), line.then.emplace()) || *line.then < 0 || *line.then > kFurthest) {
+                why = "then= is a number of bytes, 0 to 255";
+                return std::nullopt;
+            }
+        } else {
+            others += (others.empty() ? "" : " ") + word;
+        }
+    }
+    const auto base = memory::baseOf(others, {}, why);
+    if (!base || !line.address)
+        return std::nullopt;
+    static_cast<memory::Base&>(line) = *base;
+    if (std::ranges::any_of(before, [&](const ExeBase& other) { return other.name == line.name || other.address == line.address; })) {
+        why = line.name + ": its name or its address given twice";
+        return std::nullopt;
+    }
+    return line;
+}
+
+// What is wrong between the exe= bases and the addresses the other lines name (`used`): "" when nothing is.
+std::string exeBasesError(const std::vector<ExeBase>& bases, std::set<std::uint32_t> used)
+{
+    for (const ExeBase& base : bases)
+        if (!used.erase(base.address))
+            return std::format("base {}: no line names exe=0x{:X}", base.name, base.address);
+    if (!bases.empty() && !used.empty())
+        return std::format("0x{:X}, an address of the executable, has no base line with exe= when others have", *used.begin());
+    return {};
+}
+
 } // namespace
+
+std::string movedTo(std::string_view text, const std::map<std::uint32_t, std::uint32_t>& found)
+{
+    std::string moved; // one buffer, the caller's to wipe: none freed with a sealed manifest's text in it
+    moved.reserve(text.size() * 2);
+    std::size_t copied = 0;
+    eachExeAddress(text, [&](std::size_t at, std::size_t digits, std::uint32_t address) {
+        const auto there = found.find(address);
+        if (there == found.end())
+            return;
+        moved += text.substr(copied, at - copied);
+        moved += std::format("{:X}", there->second);
+        copied = at + digits;
+    });
+    moved += text.substr(copied);
+    return moved;
+}
+
+bool namesLost(const Manifest& manifest, std::string_view words)
+{
+    bool lost = false;
+    eachExeAddress(words, [&](std::size_t, std::size_t, std::uint32_t address) { lost = lost || std::ranges::contains(manifest.lost, address); });
+    return lost;
+}
 
 std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
 {
@@ -2318,6 +2415,7 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
     if (!read)
         return std::nullopt;
     Manifest manifest;
+    std::set<std::uint32_t> exeAddresses; // those the lines name, but for the base lines
     for (const syntax::Line& line : *read) {
         const int number = line.number;
         const auto bad = [&](std::string_view why) {
@@ -2337,6 +2435,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
         }
         std::string key = line.kind;
         std::string rest = line.rest;
+        if (key != "base")
+            eachExeAddress(rest, [&](std::size_t, std::size_t, std::uint32_t address) { exeAddresses.insert(address); });
         // The older map keys are only this reader's inner names now: a manifest says "map <aspect>".
         static const std::set<std::string, std::less<>> kInnerMapKeys = {"mapplaces", "mapplace", "maptravel", "mapproject", "maplabel",
                                                                          "mapregions", "mappins", "mappin", "marker"};
@@ -2671,6 +2771,12 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
                 return bad("artwork <texture path> <hex offsets 0x...>");
             artwork.path = fields[0];
             manifest.artwork = std::move(artwork);
+        } else if (key == "base" && rest.contains("exe=")) {
+            std::string why;
+            auto base = exeBaseOf(rest, manifest.exeBases, why);
+            if (!base)
+                return bad("base <name> exe=0x<address> [then=<n>] [disp=<n>] [next=<n>] [+code] <signature>" + (why.empty() ? "" : ": " + why));
+            manifest.exeBases.push_back(std::move(*base));
         } else if (memory::startPatchKey(key)) {
             std::string why;
             if (const std::string usage = memory::addStartPatch(key, rest, manifest.startPatches, why); !usage.empty())
@@ -2721,6 +2827,8 @@ std::optional<Manifest> parseManifest(std::string_view text, std::string& error)
             manifest.world.push_back(worldLabel); // a row of several lines: one name
     }
     if (error = crossLineError(manifest); !error.empty())
+        return std::nullopt;
+    if (error = exeBasesError(manifest.exeBases, std::move(exeAddresses)); !error.empty())
         return std::nullopt;
     return manifest;
 }
