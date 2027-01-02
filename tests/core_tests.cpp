@@ -2667,10 +2667,10 @@ static void eachLines()
     const auto& first = manifest->eaches[0];
     CHECK(first.label == "Invisibility" && first.objectClass == "GuardAIAgent" && first.function == "SetSensesEnabled");
     CHECK(first.onArgs == std::vector<std::string>{"false"} && first.offArgs == std::vector<std::string>{"true"} && first.restores);
-    CHECK(first.condition == "HasPawn");
+    CHECK(first.conditions[0].asked == "HasPawn");
     CHECK(manifest->eaches[1].onArgs == std::vector<std::string>{"true"} && !manifest->eaches[1].restores &&
-          manifest->eaches[1].condition == "HasPawn");
-    CHECK(manifest->eaches[2].label == "Calm animals" && manifest->eaches[2].condition.empty());
+          manifest->eaches[1].conditions[0].asked == "HasPawn");
+    CHECK(manifest->eaches[2].label == "Calm animals" && manifest->eaches[2].conditions.empty());
     // Factors given as the difference to add, in the game's own unit.
     const auto added = parseManifest("each \"Damage dealt\" Lib> AddStat {pawn} 9 {add*10000} amounts=1,1.5,2\n", error);
     CHECK(added && added->eaches[0].multiplies() && ManifestEach::addedUnit(added->eaches[0].onArgs[2]) == 10000.0 && toText(*added).contains("{add*10000} amounts=1,1.5,2"));
@@ -2681,9 +2681,24 @@ static void eachLines()
     CHECK(addedSwitch && addedSwitch->eaches[0].restores && addedSwitch->eaches[0].amounts.empty() && parseManifest(toText(*addedSwitch), error)->eaches[0].restores);
     CHECK(!parseManifest("each Critical Lib> AddStat {pawn} 9 {add*10000} unless=Lib>HasStat({pawn},9)\n", error));
     // A condition asked of a library, in one word: as its words apart.
+    const auto around = parseManifest("each \"Auto loot\" Herb_C+ Lib>Gather {pawn} near 3 if bThere\n", error); // a library's, for each one near
+    CHECK(around && around->eaches.size() == 1 && around->eaches[0].function == "Lib>Gather" && around->eaches[0].nearMetres == 3 &&
+          around->eaches[0].onArgs == std::vector<std::string>{"{pawn}"});
+    // Several conditions, each holding; only what is in front of the character.
+    const std::string both = "each \"Auto loot\" Herb_C+ Lib>Gather {pawn} near 3 ahead if bThere unless Lib>Fights {pawn}\n";
+    const auto two = parseManifest(both, error);
+    CHECK(two && two->eaches[0].nearAhead && !around->eaches[0].nearAhead && two->eaches[0].conditions.size() == 2 &&
+          !two->eaches[0].conditions[0].negated && two->eaches[0].conditions[0].args.empty() && two->eaches[0].conditions[1].negated &&
+          two->eaches[0].conditions[1].asked == "Lib>Fights" && toText(*two).contains(both));
+    const auto spoken = parseManifest("each \"Auto loot\" Herb_C+ Lib>Gather {pawn} near 3 ahead if bThere unless=Lib>Fights({pawn})\n", error);
+    CHECK(two && spoken && toText(*spoken) == toText(*two));
+    CHECK(!parseManifest("each A Herb_C Take near 3 if unless bGone\n", error) && !parseManifest("each A Herb_C Take near ahead\n", error) &&
+          !parseManifest("each A Herb_C Take near 3 behind\n", error) && !parseManifest("each A Herb_C Take near 3 if bThere unless\n", error));
+    for (const char* half : {"Lib> Gather {pawn}", ">Gather {pawn}", "Gather {pawn} off=Lib>", "Gather {pawn} off=>Leave"}) // a class or a function missing
+        CHECK(!parseManifest(std::format("each Herbs Herb_C+ {}\n", half), error));
     const auto oneWord = parseManifest("each Calm Lib> Set {pawn} 3 / {pawn} 0 unless=Lib>Count({pawn},3) <2\n", error);
     const auto apart = parseManifest("each Calm Lib> Set {pawn} 3 / {pawn} 0 unless Lib>Count {pawn} 3 <2\n", error);
-    CHECK(oneWord && apart && oneWord->eaches[0].conditionArgs.size() == 2 && oneWord->eaches[0].conditionBelow && toText(*oneWord) == toText(*apart));
+    CHECK(oneWord && apart && oneWord->eaches[0].conditions[0].args.size() == 2 && oneWord->eaches[0].conditions[0].below && toText(*oneWord) == toText(*apart));
     CHECK(!parseManifest("each Calm Lib> Set {pawn} 3 / {pawn} 0 unless=Count\n", error) && error.contains("unless="));
     const std::string text = toText(*manifest);
     CHECK(text.contains("each Invisibility GuardAIAgent SetSensesEnabled false / true if HasPawn\n") &&
@@ -2719,16 +2734,16 @@ static void eachLines()
     // A count kept topped up: the condition asks another object (Class>Function) for a number, held while below n.
     const std::string topUp = "each \"Infinite medkits\" Console> AddItem text:Medkit 1 if Library>CountOf {pawn} text:Medkit <5\n";
     const auto stocked = parseManifest(topUp, error);
-    CHECK(stocked && stocked->eaches[0].condition == "Library>CountOf" && stocked->eaches[0].conditionBelow == 5.0 &&
-          (stocked->eaches[0].conditionArgs == std::vector<std::string>{"{pawn}", "text:Medkit"}) && toText(*stocked).contains(topUp));
+    CHECK(stocked && stocked->eaches[0].conditions[0].asked == "Library>CountOf" && stocked->eaches[0].conditions[0].below == 5.0 &&
+          (stocked->eaches[0].conditions[0].args == std::vector<std::string>{"{pawn}", "text:Medkit"}) && toText(*stocked).contains(topUp));
     CHECK(!parseManifest("each Stock Console> AddItem 1 if Library>CountOf <five\n", error) && error.contains("<number"));
     const std::string carriedOnly = "each Ammo Console> AddItem text:Round 30 if Library>CountOf {pawn} text:Round 0<120\n";
     const auto carried = parseManifest(carriedOnly, error);
-    CHECK(stocked && !stocked->eaches[0].conditionAbove && carried && carried->eaches[0].conditionAbove == 0.0 &&
-          carried->eaches[0].conditionBelow == 120.0 && carried->eaches[0].conditionArgs.size() == 2 && toText(*carried).contains(carriedOnly));
+    CHECK(stocked && !stocked->eaches[0].conditions[0].above && carried && carried->eaches[0].conditions[0].above == 0.0 &&
+          carried->eaches[0].conditions[0].below == 120.0 && carried->eaches[0].conditions[0].args.size() == 2 && toText(*carried).contains(carriedOnly));
     CHECK(!parseManifest("each Stock Console> AddItem 1 if Library>CountOf 9<5\n", error) && error.contains("number<number"));
     const auto argument = parseManifest("each Stock Console> AddItem 1 if Library>CountOf text:a<b\n", error);
-    CHECK(argument && !argument->eaches[0].conditionBelow && argument->eaches[0].conditionArgs.size() == 1);
+    CHECK(argument && !argument->eaches[0].conditions[0].below && argument->eaches[0].conditions[0].args.size() == 1);
     CHECK(!parseManifest("each Stock Console> AddItem 1 if Library> <5\n", error) && error.contains("a class and a function"));
     // A number kept natively in the character, among the arguments.
     CHECK((pawnPath("{pawn>+0x230>+0x90>+0x44}") == std::vector<std::int32_t>{0x230, 0x90, 0x44}) && pawnPath("{pawn>+0x8}")->size() == 1);
@@ -2744,7 +2759,7 @@ static void eachLines()
                              "near 5 unless {this>+0x310>+0x41}&2\n";
     const auto taking = parseManifest("build 1234-5678\n" + take, error);
     CHECK(taking && taking->eaches[0].native() && taking->eaches[0].onArgs.size() == 6 && taking->eaches[0].nearMetres == 5 &&
-          taking->eaches[0].conditionNot && toText(*taking).contains(take));
+          taking->eaches[0].conditions[0].negated && toText(*taking).contains(take));
     CHECK(!parseManifest(take, error) && error.contains("need a build line"));
     CHECK(parseManifest("build 1234-5678\neach A Item_C exe:0x12\n", error));
     CHECK(parseManifest("build 1234-5678\neach A Item_C exe:0x12 with=1,2,3,4,5,6,7,8\n", error)); // as many as it takes
@@ -2859,15 +2874,15 @@ static void eachLines()
     CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false if\n", error) && error.starts_with("line 1: each"));
     // "when not" with arguments: a flag the game clears, set again (and the line written back the same).
     const auto flag = parseManifest("each \"Travel anywhere\" Quests_C SetFlag text:map_open true unless HasFlag text:map_open\n", error);
-    CHECK(flag && flag->eaches[0].onArgs == (std::vector<std::string>{"text:map_open", "true"}) && flag->eaches[0].conditionNot &&
-          flag->eaches[0].condition == "HasFlag" && flag->eaches[0].conditionArgs == std::vector<std::string>{"text:map_open"});
+    CHECK(flag && flag->eaches[0].onArgs == (std::vector<std::string>{"text:map_open", "true"}) && flag->eaches[0].conditions[0].negated &&
+          flag->eaches[0].conditions[0].asked == "HasFlag" && flag->eaches[0].conditions[0].args == std::vector<std::string>{"text:map_open"});
     CHECK(toText(*flag).contains("each \"Travel anywhere\" Quests_C SetFlag text:map_open true unless HasFlag text:map_open\n"));
     CHECK(!parseManifest("each Invisibility GuardAIAgent SetSensesEnabled false unless\n", error) && error.starts_with("line 1: each"));
     CHECK(!parseManifest("each L C F a when not Flag\n", error) && error.contains("no longer read")); // the older word: refused, not an argument
     // "near <metres>": only the objects that close, read before when and written back.
     const auto loot = parseManifest("each \"Auto loot\" BP_Debris_C Pickup near 4 unless Not_Has_AnyValidItem\n", error);
     CHECK(loot && loot->eaches[0].nearMetres == 4 && loot->eaches[0].onArgs.empty() &&
-          loot->eaches[0].condition == "Not_Has_AnyValidItem" && loot->eaches[0].conditionNot);
+          loot->eaches[0].conditions[0].asked == "Not_Has_AnyValidItem" && loot->eaches[0].conditions[0].negated);
     CHECK(toText(*loot).contains("each \"Auto loot\" BP_Debris_C Pickup near 4 unless Not_Has_AnyValidItem\n"));
     // "Class+": every class deriving from it too.
     const auto derived = parseManifest("each \"Auto loot\" Pickup_Base_C+ Take {pawn} near 3 unless bOwned\n", error);
@@ -2883,7 +2898,7 @@ static void eachLines()
     CHECK(offNear && offNear->eaches[0].offArgs == std::vector<std::string>{"b"} && offNear->eaches[0].nearMetres == 4 &&
           toText(*offNear).contains("each L C F a / b near 4 unless Flag\n"));
     const auto whenNear = parseManifest("each L C F a if HasTag near\n", error);
-    CHECK(whenNear && whenNear->eaches[0].nearMetres == 0 && whenNear->eaches[0].conditionArgs == std::vector<std::string>{"near"});
+    CHECK(whenNear && whenNear->eaches[0].nearMetres == 0 && whenNear->eaches[0].conditions[0].args == std::vector<std::string>{"near"});
     // Regen lines of one label: one list of rates.
     CHECK(!parseManifest("hold R regen=1,2 A F gas M\nhold R regen=1,3 A G gas N\n", error) && error.find("different rates") != std::string::npos);
     CHECK(parseManifest("hold R regen=1,2 A F gas M\nhold R regen=1,2 A G gas N\n", error));
@@ -2911,6 +2926,13 @@ static void detectLines()
     const auto again = reparsed(*manifest);
     CHECK(again && again->detects.size() == 2 && again->detects[0].treasure && again->detects[0].conditions[1].path == "Loot/Table" &&
           again->detects[1].conditions[1].max == 7 && again->detects[1].valuePath == "Item/Price");
+
+    // A state told by a name: the pose of a chest until it is open.
+    const auto posed = parseManifest("mark Chests +treasure Chest_C|Trunk_C state Lid/Anim/Pose Crate_*_shut,Trunk_*_shut\n", error);
+    CHECK(posed && posed->detects[0].conditions.size() == 1 && posed->detects[0].conditions[0].still == "Crate_*_shut,Trunk_*_shut" &&
+          posed->detects[0].conditions[0].name.empty() && toText(*posed) == toText(*reparsed(*posed)));
+    CHECK(!parseManifest("mark Chests Chest_C state Lid/Pose 2x\n", error) && !parseManifest("mark Chests Chest_C state Lid/Pose a-3\n", error));
+    CHECK(!parseManifest("mark Chests Chest_C state bShut true\n", error) && !parseManifest("mark Chests Chest_C state bOpen false\n", error));
 
     const auto ranks = parseManifest("mark Chiefs +hostile BaseCharacter tagged Sheet/Rank Rank.Chief|Rank.Lord\n", error);
     CHECK(ranks && ranks->detects[0].conditions[0].tag == "Rank.Chief|Rank.Lord" && toText(*ranks) == toText(*reparsed(*ranks)));

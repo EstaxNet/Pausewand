@@ -26,6 +26,8 @@ date; until then, everything is under "Unreleased".
 - Unreal kit: Fly and the free camera follow the keys of a game that has one action per axis of movement.
 - Unreal kit: a `mark` line can take only what the game has a name for (`own title`): a boss among its enemies.
 - Unreal kit: a map can be that of several levels (`world=` with commas).
+- Unreal kit: an `each` line may call another class's function for the objects near (`Class>Function`), only for those in
+  front of the character (`near <metres> ahead`), under several conditions; and a `mark` line's `state` be told by the name of what an object shows (the pose of a chest still shut).
 
 ### Changed
 

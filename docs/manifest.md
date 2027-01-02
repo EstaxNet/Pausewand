@@ -371,7 +371,7 @@ On the Player page, what `show` lines read comes first, then the buttons, then t
 ## Calling a function on many objects
 
 ```
-each <label> <class> <function> [arguments] [/ arguments] [off=<function>] [near <metres>] [if|unless <function> [arguments] [<number]]
+each <label> <class> <function> [arguments] [/ arguments] [off=<function>] [near <metres> [ahead]] [if|unless <function> [arguments] [<number]]...
 each ... [if=|unless=<Class>><Function>(<argument>,<argument>...)] [<number]
 ```
 
@@ -384,8 +384,9 @@ the other starts), given the same arguments without a `/`. After `if`, a functio
 that returns true for the objects to act on (false after `unless`); an object for which that changes is left, and
 acted on again when it changes back (looked at every 2 s). So a flag the game clears is set again. The condition may
 name a Bool field of the object instead of a function (a flag no function tells). After `near`, only the objects
-within that many metres of the character, the others once it comes close: items picked up as the character walks by. A
-condition `<Class>><Function>` asks another object (as a line's own class with `>`), and a last word `<number` makes
+within that many metres of the character, the others once it comes close: items picked up as the character walks by
+(`ahead`: and in front of it, 60 degrees on each side, for a call that takes what the character faces). Several conditions,
+one after the other, must all hold. A condition `<Class>><Function>` asks another object (as a line's own class with `>`), and a last word `<number` makes
 it a count: the function returns a number, held while below that one (`0<120`: and above 0, so that only the kinds
 carried are topped up). `{pawn}`, among any arguments, is the player's character; `{pawn>+0x230>+0x90>+0x44}`, the whole number kept out of
 reflection there, each step but the last a pointer followed (the number of the item worn; -1 is none, and the call is not made);
@@ -475,7 +476,11 @@ each "Infinite medkits" Console> AddItem text:Medkit 1 if ItemLibrary>CountOf {p
 ```
 each "Travel from anywhere" Quests_C SetFlag text:map_open true unless HasFlag text:map_open
 each "Auto loot" BP_Debris_C Pickup near 5 unless bGone
+each "Auto loot" BP_Herb_C+ KeyLibrary>Interact {pawn} near 3 ahead if bStanding unless=KeyLibrary>IsFighting({pawn})
 ```
+
+The function may be another class's, `<Class>><Function>` (the last line: the game's own interact key, pressed
+while a herb still standing is near, in front of the character, and no fight goes on).
 
 A class with `>`, as a button line's (`Sky_C>DayTimeline`), names one object instead of every object of a class: the
 call is made on it while the switch is on (on the new one after a load), the call after `/` when it goes off. With
@@ -898,7 +903,7 @@ The functions a blueprint calls and the constants it passes: `ue bp` and `ue bpa
 ## Marking what is around the player
 
 ```
-mark <label> [icon=<name>] [+hostile|+neutral|+friend] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>]... [named <path> <name>]...
+mark <label> [icon=<name>] [+hostile|+neutral|+friend] [+treasure] [+map] [+held] <class> [state <path> <min>-<max>|<names>]... [named <path> <name>]...
      [tagged <path> <name>]... [own <path>]... [value <path>] [title <path>] [rarity <path>] [lowest <value>] [quest <value>]
      [highest <value>] [stolen <path>] [locked <path>] [bar <path> <max path> [posture <path> <max path>]]
 ```
@@ -911,6 +916,8 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
 - `state`: a byte reached by a path of fields from the object, and the values it must have (an interaction available,
   not used up; a rarity). When the path ends on an array, its number of elements is tested instead: a container is
   marked only while it still holds something (`state Inventory/Items 1-255`), so a looted one drops off the map.
+  Or the names (`*` any run of characters but `_`, `**` any run, a comma between several) of the object the path leads to until it is
+  used up: a chest whose pose alone tells it is shut (`state Lid/Anim/Pose Crate_*_shut`).
 - `named`: the object such a path leads to, by name (a chest's loot table), or of that class, or one of several separated by
   `|`: a spawner by whom it made (`named MadeActor Smith_C|Tailor_C`).
 - `tagged`: the name (a gameplay tag) or the array of names such a path leads to is or holds that name, or one of several

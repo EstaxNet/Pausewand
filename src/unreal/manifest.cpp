@@ -1729,55 +1729,70 @@ bool isCondition(const std::string& word)
 
 // A condition's last word taken off its arguments when it makes it a count: "<n", held while below n, or "m<n", and above
 // m. Another word with a "<" in it is an argument. False for a count that reads wrong.
-bool takeCount(ManifestEach& each)
+bool takeCount(ManifestEach::Condition& condition)
 {
-    if (each.conditionArgs.empty())
+    if (condition.args.empty())
         return true;
-    const std::string_view last = each.conditionArgs.back();
+    const std::string_view last = condition.args.back();
     const std::size_t sign = last.find('<');
     double above = 0, below = 0;
     if (sign == std::string_view::npos || (sign && !readNumber(last.substr(0, sign), above)))
         return true;
     if (!readNumber(last.substr(sign + 1), below) || !std::isfinite(below) || (sign && !(above < below)))
         return false;
-    each.conditionBelow = below;
+    condition.below = below;
     if (sign)
-        each.conditionAbove = above;
-    each.conditionArgs.pop_back();
+        condition.above = above;
+    condition.args.pop_back();
     return true;
 }
 
-// An each line's condition, taken off the end of its arguments into `each`; "", or what the line should be.
-std::string takeCondition(std::vector<std::string>& args, ManifestEach& each)
+// Whether a word written "Class>Function" lacks one of the two.
+bool halfCall(std::string_view word)
 {
-    const auto when = std::ranges::find_if(args, isCondition);
-    if (when == args.end())
-        return {};
-    each.conditionNot = *when == "unless";
-    const auto word = when + 1;
-    if (word == args.end() || std::find(word, args.end(), "/") != args.end())
+    return word.starts_with('>') || word.ends_with('>');
+}
+
+// One of an each line's conditions, its words after "if" or "unless", into `condition`; "", or what the line should be.
+std::string readCondition(std::span<const std::string> words, ManifestEach::Condition& condition)
+{
+    if (words.empty() || std::ranges::contains(words, std::string("/")))
         return "each ... if|unless <function of the object> [arguments]";
-    each.condition = *word;
-    if (auto call = libraryCall(*word)) {
-        each.condition = call->objectClass + ">" + call->function;
-        each.conditionArgs = std::move(call->args);
+    condition.asked = words.front();
+    if (auto call = libraryCall(words.front())) {
+        condition.asked = call->objectClass + ">" + call->function;
+        condition.args = std::move(call->args);
     }
-    each.conditionArgs.insert(each.conditionArgs.end(), word + 1, args.end());
-    args.erase(when, args.end());
-    if (!takeCount(each))
+    condition.args.insert(condition.args.end(), words.begin() + 1, words.end());
+    if (!takeCount(condition))
         return "each ... if|unless <function> [arguments] [<number, or number<number]";
-    if (each.asksBits())
-        return nativeBits(each.condition) && each.conditionArgs.empty() && !each.conditionBelow
+    if (condition.asksBits())
+        return nativeBits(condition.asked) && condition.args.empty() && !condition.below
                    ? ""
                    : "each ... if|unless {this>+0x2B8>+0x29}&<bits, 1 or more>: a number of the object's";
-    if (const std::size_t arrow = each.condition.rfind('>');
-        arrow != std::string::npos && (arrow == 0 || arrow + 1 == each.condition.size()))
+    if (halfCall(condition.asked))
         return "each ... if|unless <Class>Function> [arguments]: a class and a function";
     return {};
 }
 
-// "near <metres>", after the arguments and before its condition: only the objects that close to the character, the
-// others once it comes. "", or what the line should be.
+// An each line's conditions, taken off the end of its arguments into `each`; "", or what the line should be.
+std::string takeConditions(std::vector<std::string>& args, ManifestEach& each)
+{
+    const auto first = std::ranges::find_if(args, isCondition);
+    for (auto word = first; word != args.end();) {
+        const auto next = std::find_if(word + 1, args.end(), isCondition);
+        ManifestEach::Condition condition{.negated = *word == "unless"};
+        if (std::string why = readCondition({word + 1, next}, condition); !why.empty())
+            return why;
+        each.conditions.push_back(std::move(condition));
+        word = next;
+    }
+    args.erase(first, args.end());
+    return {};
+}
+
+// "near <metres> [ahead]", after the arguments and before its conditions: only the objects that close to the character (in
+// front of them), the others once it comes. "", or what the line should be.
 std::string takeNear(std::vector<std::string>& args, ManifestEach& each)
 {
     constexpr double kMostNear = 1000; // metres: farther, the world around is not loaded anyway
@@ -1787,8 +1802,9 @@ std::string takeNear(std::vector<std::string>& args, ManifestEach& each)
         return {};
     double metres = 0;
     const auto metresWord = nearWord + 1 != whenWord ? *(nearWord + 1) : std::string();
-    if (!readNumber(metresWord, metres) || !std::isfinite(metres) || metres <= 0 || metres > kMostNear || nearWord + 2 != whenWord)
-        return std::format("each ... near <metres, above 0, {} at most> [if|unless ...], after the arguments", kMostNear);
+    each.nearAhead = whenWord - nearWord > 2 && *(whenWord - 1) == "ahead";
+    if (!readNumber(metresWord, metres) || !std::isfinite(metres) || metres <= 0 || metres > kMostNear || nearWord + (each.nearAhead ? 3 : 2) != whenWord)
+        return std::format("each ... near <metres, above 0, {} at most> [ahead] [if|unless ...], after the arguments", kMostNear);
     each.nearMetres = metres;
     args.erase(nearWord, whenWord);
     return {};
@@ -1806,7 +1822,7 @@ std::string takeAmounts(std::vector<std::string>& args, ManifestEach& each)
 {
     const auto amounts = syntax::takeOption(args, "amounts");
     const bool added = adds(args);
-    if (added && (!each.condition.empty() || std::ranges::contains(args, std::string("/"))))
+    if (added && (!each.conditions.empty() || std::ranges::contains(args, std::string("/"))))
         return "each ... {add*<unit>}: no condition, nothing after a / (given once, then taken back)";
     if (added && !each.objectClass.contains('>')) // what was given is known for one object, not for each of a class
         return "each <label> <Class>> <function> ... {add*<unit>}: one object (a class with a >)";
@@ -1837,7 +1853,7 @@ std::string takeOff(std::vector<std::string>& args, ManifestEach& each)
     if (off == args.end())
         return {};
     each.offFunction = off->substr(kOff.size());
-    if (each.offFunction.empty() || off + 1 != args.end() || !each.amounts.empty())
+    if (each.offFunction.empty() || halfCall(each.offFunction) || off + 1 != args.end() || !each.amounts.empty())
         return "each <label> <class> <function> [arguments] [/ arguments] off=<function> [near ...] [if|unless ...]";
     args.erase(off);
     return {};
@@ -2085,11 +2101,13 @@ std::string readEach(std::vector<std::string> args, ManifestEach& each)
         return "each ...: a number of the object's is written {this>+0x230>+0x90>+0x44}";
     if (std::string why = takeLoot(args, each); !why.empty())
         return why;
+    if (halfCall(each.function))
+        return "each <label> <class> <Class>><Function> [arguments]: a class and a function, in one word";
     if (std::string why = takeNear(args, each); !why.empty())
         return why;
     if (each.loot && each.nearMetres <= 0)
         return "each ... loot=<source>: near <metres> after the call and its words";
-    if (std::string why = takeCondition(args, each); !why.empty())
+    if (std::string why = takeConditions(args, each); !why.empty())
         return why;
     if (each.function.starts_with("exe:")) // and not kExe: one badly written is refused, not taken for a function's name
         return takeNative(args, each);
@@ -2139,9 +2157,13 @@ std::optional<ManifestDetect> detectOf(const syntax::Row& row)
             const std::size_t dash = range.find('-');
             // Each bound a whole number, nothing after it: "2-4x" is refused.
             const std::string_view bounds = range;
-            good = dash != std::string::npos && readNumber(bounds.substr(0, dash), condition.min) &&
+            const bool flag = range == "true" || range == "false"; // a bool's state is written 1-1 or 0-0: no object has that name
+            const bool named = dash == std::string::npos && !flag && !('0' <= range.front() && range.front() <= '9');
+            if (named)
+                condition.still = range;
+            good = named || (dash != std::string::npos && readNumber(bounds.substr(0, dash), condition.min) &&
                    readNumber(bounds.substr(dash + 1), condition.max) && byte(condition.min) &&
-                   byte(condition.max) && condition.min <= condition.max;
+                   byte(condition.max) && condition.min <= condition.max);
             detect.conditions.push_back(std::move(condition));
         } else if (word == "loot") {
             good = parts >> detect.lootPath >> detect.lootTable && detect.lootTable.starts_with('/');
@@ -3161,10 +3183,11 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
             text += " +held";
         text += " " + detect.objectClass;
         for (const ManifestDetect::Condition& condition : detect.conditions)
-            text += condition.own            ? std::format(" own {}", condition.path)
-                    : !condition.tag.empty() ? std::format(" tagged {} {}", condition.path, condition.tag)
-                    : condition.name.empty() ? std::format(" state {} {}-{}", condition.path, condition.min, condition.max)
-                                             : std::format(" named {} {}", condition.path, condition.name);
+            text += condition.own              ? std::format(" own {}", condition.path)
+                    : !condition.tag.empty()   ? std::format(" tagged {} {}", condition.path, condition.tag)
+                    : !condition.name.empty()  ? std::format(" named {} {}", condition.path, condition.name)
+                    : !condition.still.empty() ? std::format(" state {} {}", condition.path, condition.still)
+                                               : std::format(" state {} {}-{}", condition.path, condition.min, condition.max);
         if (!detect.lootPath.empty())
             text += std::format(" loot {} {}", detect.lootPath, detect.lootTable);
         for (const std::string& item : detect.lootItems)
@@ -3322,15 +3345,16 @@ std::string toText(const Manifest& manifest, const std::vector<std::string>& hea
         if (!each.offFunction.empty())
             text += " off=" + each.offFunction;
         if (each.nearMetres > 0)
-            text += std::format(" near {}", each.nearMetres);
-        if (!each.condition.empty())
-            text += (each.conditionNot ? " unless " : " if ") + each.condition;
-        for (const std::string& arg : each.conditionArgs)
-            text += " " + arg;
-        if (each.conditionAbove)
-            text += std::format(" {}<{}", *each.conditionAbove, *each.conditionBelow);
-        else if (each.conditionBelow)
-            text += std::format(" <{}", *each.conditionBelow);
+            text += std::format(" near {}{}", each.nearMetres, each.nearAhead ? " ahead" : "");
+        for (const ManifestEach::Condition& condition : each.conditions) {
+            text += (condition.negated ? " unless " : " if ") + condition.asked;
+            for (const std::string& arg : condition.args)
+                text += " " + arg;
+            if (condition.above)
+                text += std::format(" {}<{}", *condition.above, *condition.below);
+            else if (condition.below)
+                text += std::format(" <{}", *condition.below);
+        }
         text += "\n";
     }
     if (manifest.marker)

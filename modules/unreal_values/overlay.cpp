@@ -967,6 +967,10 @@ bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
         } else if (!condition.tag.empty()) {
             if (!taggedAny(ue, *field, condition.tag))
                 return false;
+        } else if (!condition.still.empty()) {
+            std::uintptr_t now = 0;
+            if (!readGame(at, &now, sizeof now) || !now || !xm::nameMatches(condition.still, ue.nameOf(now)))
+                return false; // used up: what it shows is another (an open chest's pose)
         } else if (condition.name.empty() && field->field.type == "ArrayProperty") {
             // An array state tests how many elements it holds: a looted container is empty (its items array at 0).
             std::int32_t count = 0;

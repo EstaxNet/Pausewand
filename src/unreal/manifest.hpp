@@ -620,14 +620,19 @@ struct ManifestEach {
     std::vector<std::string> onArgs, offArgs;
     bool restores = false; // the line has "/" or off=: something to call when the switch goes off
     std::string offFunction; // off=<function>: that one called then, not the same (one switches on, another off); "" the same
-    std::string condition; // after "if" or "unless"; empty: every object
-    std::vector<std::string> conditionArgs; // its arguments
-    bool conditionNot = false; // "unless": the objects for which it returns false
-    // "<n" as the condition's last word: the function returns a number, the condition holds while it is below n (a count
-    // kept topped up). A condition "Class>Function" asks that other object (a command class's, as a line's own) instead
-    // of the one acted on; "{pawn}" among any arguments is the player's character.
-    std::optional<double> conditionBelow;
-    std::optional<double> conditionAbove; // "m<n": and above m (0<120: only what is carried); never without conditionBelow
+    // After "if" or "unless", one after the other: the object is acted on while every one holds; none: every object. A
+    // condition "Class>Function" asks that other object (a command class's, as a line's own) instead of the one acted on;
+    // "{pawn}" among any arguments is the player's character.
+    struct Condition {
+        std::string asked; // the function, or a Bool field
+        std::vector<std::string> args;
+        bool negated = false; // "unless": holds while it returns false
+        // "<n" as its last word: the function returns a number, the condition holds while it is below n (a count kept topped up).
+        std::optional<double> below;
+        std::optional<double> above; // "m<n": and above m (0<120: only what is carried); never without below
+        bool asksBits() const { return asked.starts_with(kThisPath); } // read natively (NativeBits), no function asked
+    };
+    std::vector<Condition> conditions;
     static constexpr std::string_view kPawn = "{pawn}"; // among any arguments: the player's character
     // "{pawn>+0x230>+0x90>+0x44}", among any arguments: the whole number (4 bytes) kept natively there, each step but
     // the last a pointer followed (the number of the item worn). None (-1, or a step unread): the call is not made.
@@ -654,7 +659,6 @@ struct ManifestEach {
     }
     static constexpr std::size_t kMostNative = 8;
     bool native() const { return function.starts_with(kExe); }
-    bool asksBits() const { return condition.starts_with(kThisPath); } // a condition read natively (NativeBits), no function asked
     // "amounts=0,100,200" among the arguments: a choice of those instead of a switch, {amount} in them the one chosen; the
     // first is the game's own: called with it once when the choice comes back to it.
     std::vector<std::string> amounts;
@@ -668,6 +672,7 @@ struct ManifestEach {
     static std::optional<double> addedUnit(std::string_view word);
     std::optional<EachLoot> loot; // loot=<source>: the Auto loot page's, not a switch
     double nearMetres = 0;     // "near <m>": only the objects within that many metres of the character (0: all)
+    bool nearAhead = false;    // "near <m> ahead": and in front of them, as the game's own key takes things
     // A tag line ("tag <label> <class> <tags>"): these gameplay tags, comma-separated, added to each object as loose
     // tags while on, taken off when off; function and arguments unused.
     std::string tags;
@@ -761,6 +766,7 @@ struct ManifestDetect : syntax::MarkSide {
     struct Condition {
         std::string path;
         int min = 0, max = 255; // state
+        std::string still;      // state told by a name: the object there has one of these (nameMatches) until used up
         std::string name;       // named: not empty; an object's name, or its class (several, '|'); several at a NumberedText path
         std::string tag;        // tagged: the name or array of names at the path is or holds it (or one of several, '|')
         bool own = false;       // own: the field's value is not its class's default (a boss's name), or kTitle

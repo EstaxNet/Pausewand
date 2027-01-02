@@ -201,13 +201,13 @@ double answerOf(const std::uint8_t* at, const std::string& type)
 
 // Whether a condition's answer says to act: true (false after "unless"), or between its numbers for a count kept topped
 // up. No answer read (NaN): a flag counts as false, a count never acts (it would add without end).
-bool decides(const xm::ManifestEach& line, double answer)
+bool decides(const xm::ManifestEach::Condition& condition, double answer)
 {
     const bool read = !std::isnan(answer);
-    if (!line.conditionBelow)
-        return (read && answer != 0) != line.conditionNot;
-    const bool within = answer < *line.conditionBelow && (!line.conditionAbove || answer > *line.conditionAbove);
-    return read && within != line.conditionNot;
+    if (!condition.below)
+        return (read && answer != 0) != condition.negated;
+    const bool within = answer < *condition.below && (!condition.above || answer > *condition.above);
+    return read && within != condition.negated;
 }
 
 // Calls `name` on the object; false if it could not (no such function, wrong arguments, an exception in the game),
@@ -296,11 +296,11 @@ bool tagCall(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Mani
 }
 
 // Whether the object's native bits say to act; none read (the thing emptied, or freed): no.
-bool bitsWanted(const xm::ManifestEach& line, std::uintptr_t object)
+bool bitsWanted(const xm::ManifestEach::Condition& condition, std::uintptr_t object)
 {
-    const auto bits = xm::nativeBits(line.condition);
+    const auto bits = xm::nativeBits(condition.asked);
     const auto number = bits ? objects::numberThrough(*g_host, object, bits->path) : std::nullopt;
-    return number && ((*number & bits->mask) != 0) != line.conditionNot;
+    return number && ((*number & bits->mask) != 0) != condition.negated;
 }
 
 // A call of the game's native code, made on the game thread by runNative.
@@ -346,8 +346,9 @@ bool nativeWords(const NativeCall& call, std::uint64_t (&words)[xm::ManifestEach
 bool madeNative(const NativeCall& call)
 {
     std::uint64_t words[xm::ManifestEach::kMostNative] = {}, out = 0;
-    if (call.line.asksBits() && !bitsWanted(call.line, call.object))
-        return false;
+    for (const xm::ManifestEach::Condition& condition : call.line.conditions)
+        if (condition.asksBits() && !bitsWanted(condition, call.object))
+            return false;
     if (!nativeWords(call, words, out))
         return false;
     using Eight = std::uint64_t (*)(std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t);
@@ -738,7 +739,8 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
         return true;
     const std::string& function = on || line.offFunction.empty() ? line.function : line.offFunction;
     const Given key = givenNow(line); // before the call: the character may leave during it
-    const bool called = callOn(ue, object, line.label, function, *args);
+    const Asked doer = askedBy(ue, function, object, line.label); // the object, or the one "Class>Function" names
+    const bool called = doer.object && callOn(ue, doer.object, line.label, doer.name, *args);
     if (called && given != 0)
         g_given[key] = given;
     else if (called)
@@ -747,36 +749,40 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
     return called;
 }
 
-// Whether the line acts on the object now: its "if" function returns true (false after "unless"), or it has none.
-// The condition may also be a Bool field of the object, read (a flag no function tells: an item's bGone).
-bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
+// Whether the condition holds for the object now: its function returns true (false after "unless").
+// It may also be a Bool field of the object, read (a flag no function tells: an item's bGone).
+bool holds(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, const xm::ManifestEach::Condition& condition)
 {
-    if (line.condition.empty())
-        return true;
-    if (line.asksBits())
-        return bitsWanted(line, object);
+    if (condition.asksBits())
+        return bitsWanted(condition, object);
     constexpr double kUnread = std::numeric_limits<double>::quiet_NaN(); // no answer read: decides() acts on none
-    auto [asked, function, elsewhere] = askedBy(ue, line.condition, object, line.label);
+    auto [asked, function, elsewhere] = askedBy(ue, condition.asked, object, line.label);
     // "Field/Function": the object that field holds, its own function or Bool field.
     if (const std::size_t slash = function.rfind('/'); !elsewhere && slash != std::string::npos) {
         asked = objectThrough(ue, object, std::string_view(function).substr(0, slash));
         function.erase(0, slash + 1);
     }
-    if (!elsewhere && asked && line.conditionArgs.empty())
+    if (!elsewhere && asked && condition.args.empty())
         if (const auto field = objects::fieldOf(ue, ue.classOf(asked), function); field && field->type == "BoolProperty") {
             const auto flag = objects::boolAt(*g_host, asked + static_cast<std::uintptr_t>(field->offset), *field);
-            return flag && *flag != line.conditionNot;
+            return flag && *flag != condition.negated;
         }
-    const auto args = withNumbers(line.conditionArgs, object);
+    const auto args = withNumbers(condition.args, object);
     double answer = kUnread;
-    return asked && args && callOn(ue, asked, line.label, function, *args, &answer) && decides(line, answer);
+    return asked && args && callOn(ue, asked, line.label, function, *args, &answer) && decides(condition, answer);
 }
 
-// Whether an object already done still counts as done. After "when not" always: the call itself turns the answer (a
+// Whether the line acts on the object now: every condition holds, or it has none.
+bool wanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
+{
+    return std::ranges::all_of(line.conditions, [&](const auto& condition) { return holds(ue, object, line, condition); });
+}
+
+// Whether an object already done still counts as done. After "unless" always: the call itself turns the answer (a
 // flag set), so the object stays done, to undo when off.
 bool stillWanted(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line)
 {
-    return line.conditionNot || wanted(ue, object, line);
+    return std::ranges::all_of(line.conditions, [&](const auto& condition) { return condition.negated || holds(ue, object, line, condition); });
 }
 
 // One object (">"): each line is a call of its own, asking its own condition (a stock of each item kept topped up); a
@@ -801,8 +807,21 @@ bool lineStillWanted(const Group& group, const xm::unreal::Reader& ue, std::uint
     return !group.one || stillWanted(ue, object, line);
 }
 
-// Whether the object is within `metres` of the character (0: no limit); where either is not known, not yet.
-bool nearEnough(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t pawn, double metres)
+// Whether the place is in front of the character, 60 degrees on each side: what a game's own key takes.
+bool isAhead(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& here, const std::array<double, 3>& there)
+{
+    constexpr double kLeastCosine = 0.5; // of 60 degrees
+    const std::uintptr_t root = objects::follow(ue, *g_host, pawn, std::string_view("RootComponent"));
+    const auto placed = root ? objects::attachmentOf(ue, *g_host, root) : std::nullopt;
+    if (!placed)
+        return false;
+    const double yaw = placed->rotation[1] * xm::unreal::kRadiansPerDegree, dx = there[0] - here[0], dy = there[1] - here[1];
+    return std::cos(yaw) * dx + std::sin(yaw) * dy >= kLeastCosine * std::hypot(dx, dy);
+}
+
+// Whether the object is within `metres` of the character (0: no limit), and ahead of them if asked; where either is not
+// known, not yet.
+bool nearEnough(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t pawn, double metres, bool ahead = false)
 {
     if (metres <= 0)
         return true;
@@ -810,7 +829,7 @@ bool nearEnough(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintpt
     const auto there = objects::placed(ue, *g_host, object);
     if (!here || !there)
         return false;
-    return objects::within(*here, there->at, metres * objects::kCmPerMetre);
+    return objects::within(*here, there->at, metres * objects::kCmPerMetre) && (!ahead || isAhead(ue, pawn, *here, there->at));
 }
 
 // An object to leave alone now: one whose outer is an AI controller without its character (being torn down, in a
@@ -890,7 +909,7 @@ bool actsNow(const Group& group, const xm::unreal::Reader& ue, std::uintptr_t ob
     if (unsettled(ue, object))
         return false;
     if (!group.loot)
-        return nearEnough(ue, object, pawn, first.nearMetres) && objectWanted(group, ue, object, first);
+        return nearEnough(ue, object, pawn, first.nearMetres, first.nearAhead) && objectWanted(group, ue, object, first);
     if (object == pawn) // the character's own things, once dead ("unless IsAlive")
         return false;
     // Where it lies: a body may be away from the object that holds its things; none there, nothing to take.
@@ -999,7 +1018,7 @@ void enterWorld(Group& group, std::uintptr_t pawn, std::int32_t index, std::chro
     group.known.clear();
     group.walkFound.clear();
     group.settled = now + kSettle;
-    group.ready = !group.one; // a class's objects are there or not
+    group.ready = false; // a class's line too: it may call a library with the character
 }
 
 void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
