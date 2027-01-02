@@ -508,6 +508,14 @@ std::vector<Field> Reader::fields(std::uintptr_t structure) const
     return out;
 }
 
+std::optional<Field> Reader::returnField(std::uintptr_t function, std::string_view type) const
+{
+    for (const Field& field : fields(function))
+        if (field.flags & kReturnParm)
+            return type.empty() || field.type == type ? std::optional(field) : std::nullopt;
+    return std::nullopt;
+}
+
 std::uintptr_t Reader::findStruct(std::string_view structName) const
 {
     return firstObject([&](std::uintptr_t candidate) { return isNamed(candidate, structName) && nameOf(classOf(candidate)) == "ScriptStruct"; });

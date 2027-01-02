@@ -45,10 +45,11 @@ std::unordered_map<std::string, Found> g_commandObjects; // per class; the holde
 // one came; a library of functions never has another.
 bool serves(const xm::unreal::Reader& ue, const Found& found, std::uintptr_t pawn)
 {
-    if (found.pawn != pawn || (found.object && !ue.itemOf(found.object)))
+    if (found.object && !ue.itemOf(found.object))
         return false;
-    const bool settled = found.object && (!objects::isDefault(ue, found.object) || ue.isA(found.object, "BlueprintFunctionLibrary"));
-    return settled || GetTickCount64() - found.at < kMissedAgainMs;
+    if (found.object && ue.isA(found.object, "BlueprintFunctionLibrary")) // the same for every character, and for none
+        return true;
+    return found.pawn == pawn && ((found.object && !objects::isDefault(ue, found.object)) || GetTickCount64() - found.at < kMissedAgainMs);
 }
 
 } // namespace
@@ -229,20 +230,11 @@ std::optional<xm::unreal::Field> parameterOf(const xm::unreal::Reader& ue, std::
     return std::nullopt;
 }
 
-// The return value of function f, if it returns one of that type.
-std::optional<xm::unreal::Field> returnOf(const xm::unreal::Reader& ue, std::uintptr_t f, std::string_view type)
-{
-    for (const auto& p : ue.fields(f))
-        if (p.flags & xm::unreal::kReturnParm)
-            return p.type == type ? std::optional(p) : std::nullopt;
-    return std::nullopt;
-}
-
 // What `function` of `object` (one argument, a bool returned) answers for each value, asked all at once; or why not.
 std::variant<std::vector<bool>, std::string> answersOf(const xm::unreal::Reader& ue, std::uintptr_t object, std::uintptr_t function,
                                                        const std::vector<std::string>& values)
 {
-    const auto answer = returnOf(ue, function, "BoolProperty");
+    const auto answer = ue.returnField(function, "BoolProperty");
     if (!answer || answer->offset < 0)
         return std::string("does not return a bool");
     const auto answerAt = static_cast<std::size_t>(answer->offset);
@@ -316,7 +308,7 @@ std::variant<GivenValues, std::string> valuesOfEach(const xm::unreal::Reader& ue
     const std::uintptr_t function = calls::findFunction(ue, ue.classOf(object), name);
     if (!function)
         return name + " not found";
-    const auto returned = returnOf(ue, function, "ArrayProperty");
+    const auto returned = ue.returnField(function, "ArrayProperty");
     if (!returned)
         return name + ": does not return an array";
     if (returned->elementType.empty() || returned->elementSize <= 0)

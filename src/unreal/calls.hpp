@@ -44,10 +44,11 @@ std::optional<std::pair<std::int32_t, std::int32_t>> keyedTextParts(const xm::un
 
 // The text the engine's tables keep under that namespace and key: `find`, KismetTextLibrary.FindTextInLocalizationTable,
 // called on its default object `library`; its parameter block, the text found at `outAt` (in this process, for
-// Conv_TextToString). None when a key is not in ASCII, not found, or found without text data (read at 0 by the engine).
+// Conv_TextToString). None when a key is not in ASCII, not found, or found without text data (read at 0 by the engine);
+// `unasked`, if given, then says whether the game did not take the call (notTaken): the text may exist.
 std::optional<std::vector<std::uint8_t>> findKeyedText(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library,
                                                        std::uintptr_t find, std::int32_t outAt, const std::string& space,
-                                                       const std::string& key);
+                                                       const std::string& key, bool* unasked = nullptr);
 
 // An array a call gave back in its parameter block at `offset` (a TArray: its data pointer, then its count); none if
 // it does not fit in the block.

@@ -134,6 +134,22 @@ std::string withoutName(std::string text, const std::string& name)
     return text;
 }
 
+std::string withoutAccounts(std::string text)
+{
+    constexpr std::string_view kIndividual = "7656119"; // how every player's account number starts
+    constexpr std::size_t kDigits = 17;
+    const auto digit = [](char c) { return '0' <= c && c <= '9'; };
+    for (std::size_t at = 0; (at = text.find(kIndividual, at)) != std::string::npos;) {
+        const auto end = std::ranges::find_if_not(text.begin() + static_cast<std::ptrdiff_t>(at), text.end(), digit);
+        const auto length = static_cast<std::size_t>(end - text.begin()) - at;
+        if (length == kDigits && (at == 0 || !digit(text[at - 1])))
+            text.replace(at, kDigits, "<account>");
+        else
+            at += length;
+    }
+    return text;
+}
+
 std::string cut(const std::string& text, std::size_t bytes)
 {
     return text.substr(0, wholeCharacters(text, bytes));

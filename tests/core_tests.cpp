@@ -12,6 +12,7 @@
 #include "unreal/manifest.hpp"
 #include "core/loot_rules.hpp"
 #include "core/manifest_syntax.hpp"
+#include "core/replaced.hpp"
 #include "core/weights.hpp"
 #include "core/menu.hpp"
 #include "store/layers.hpp"
@@ -2173,17 +2174,18 @@ static void manifestParsing()
     // Another map of the same world: its pins written once.
     const std::string pinned = plainMap + "map pins sqlite:a.db state=sqlite:RawImage/PlaceStates slots=SaveManager.GetAuto,GetUser done=11 known=2,9\n"
                                           "map pin Chests types=Chests icon=chest\nmap pin Shops types=Shops icon=bag names=Texts.Get state=none\n";
-    const auto twin = parseManifest(pinned + plainMap + "map pins same\n", error);
+    const std::string secondMap = xm::replaced(plainMap, "Land", "Cave");
+    const auto twin = parseManifest(pinned + secondMap + "map pins same\n", error);
     CHECK(twin && twin->worldMaps.size() == 2 && twin->worldMaps[1].pinsSame && twin->worldMaps[1].pinKinds.size() == 2);
     if (twin && twin->worldMaps.size() == 2) { // as if its lines were written again
         auto copy = *twin;
         copy.worldMaps[1].pinsSame = false;
-        CHECK(toText(copy) == toText(*parseManifest(pinned + pinned, error)));
+        CHECK(toText(copy) == toText(*parseManifest(pinned + xm::replaced(pinned, "Land", "Cave"), error)));
         CHECK(toText(*twin).contains("map pins same\n") && toText(*parseManifest(toText(*twin), error)) == toText(*twin));
     }
     CHECK(!parseManifest(plainMap + "map pins same\n", error) && error.contains("map pins same"));                    // no map before
-    CHECK(!parseManifest(plainMap + plainMap + "map pins same\n", error));                                           // the one before has none
-    CHECK(!parseManifest(pinned + plainMap + "map pins same\nmap pin Chests types=Chests icon=chest\n", error)); // kinds of its own
+    CHECK(!parseManifest(plainMap + secondMap + "map pins same\n", error));                            // the one before has none
+    CHECK(!parseManifest(pinned + secondMap + "map pins same\nmap pin Chests types=Chests icon=chest\n", error)); // kinds of its own
     const auto shops = parseManifest(plainMap + "map pins sqlite:a.db state=MapManager.GetState done=11 known=2\n"
                                                 "map pin \"Old shops\" types=Shops icon=bag names=Texts.Get state=none\n"
                                                 "map pin Chests types=Chests icon=chest\n", error);
@@ -2236,6 +2238,12 @@ static void manifestParsing()
     const auto keyedAgain = keyed ? parseManifest(toText(*keyed), error) : std::nullopt;
     CHECK(keyedAgain && toText(*keyedAgain) == toText(*keyed) && keyedAgain->inventory->picturesPath == "/Game/Icons/" &&
           keyedAgain->inventory->kinds[0].items == keyedItems);
+    // A game that tells nowhere how many are carried: its items are only added, a remove line then refused.
+    std::string uncounted = keyedLines;
+    uncounted.erase(uncounted.find("carried"), uncounted.find("icon -") - uncounted.find("carried"));
+    const auto addedOnly = parseManifest(uncounted, error);
+    CHECK(addedOnly && !addedOnly->inventory->counts() && keyed->inventory->counts() && !toText(*addedOnly).contains("carried"));
+    CHECK(!parseManifest(uncounted + "remove Take text:{id} {count}\n", error));
     for (const char* wrong : {":pack_Cola", "Cola:", "Cola:pack:Cola"}) // no id, no texts' id, two of them
         CHECK(!parseManifest("inventory Bag\ncatalog IconRow - title=UIManager.Translate\ncatalog +kind Food " + std::string(wrong) + "\n", error));
     const auto keyedCatalog = [&error](const std::string& line) { return parseManifest("inventory Console\n" + line + "\n", error).has_value(); };
@@ -2292,11 +2300,11 @@ static void manifestParsing()
     // Enemies listed only (no super damage, no killing), and the game asked of each character whether it is an enemy.
     const auto asked = parseManifest("enemies CommonStatSet Health only kill Kill 0\n"
                                      "hostiles - SidesHelper GetSideRelation {pawn} {character} = 2\n", error);
-    CHECK(asked && asked->enemies->listOnly && asked->enemies->killFunction == "Kill" && asked->enemies->killArgs.size() == 1);
+    CHECK(asked && asked->enemies->listOnly && asked->enemies->kill.size() == 1 && asked->enemies->kill[0].function == "Kill" && asked->enemies->kill[0].args.size() == 1);
     CHECK(asked && !asked->enemies->killOnce);
     // once: the kill function is the game's own death, called once.
     const auto once = parseManifest("enemies CommonStatSet Health only once kill Kill 0\n", error);
-    CHECK(once && once->enemies->killOnce && once->enemies->listOnly && once->enemies->killArgs.size() == 1);
+    CHECK(once && once->enemies->killOnce && once->enemies->listOnly && once->enemies->kill[0].args.size() == 1);
     CHECK(once && toText(*parseManifest(toText(*once), error)) == toText(*once));
     CHECK(!parseManifest("enemies CommonStatSet Health only once\n", error)); // once says how kill is called: it needs one
     CHECK(!parseManifest("enemies CommonStatSet Health once kill Kill 0\n", error)); // and only: no Super damage hitting again
@@ -2663,6 +2671,20 @@ static void eachLines()
     CHECK(manifest->eaches[1].onArgs == std::vector<std::string>{"true"} && !manifest->eaches[1].restores &&
           manifest->eaches[1].condition == "HasPawn");
     CHECK(manifest->eaches[2].label == "Calm animals" && manifest->eaches[2].condition.empty());
+    // Factors given as the difference to add, in the game's own unit.
+    const auto added = parseManifest("each \"Damage dealt\" Lib> AddStat {pawn} 9 {add*10000} amounts=1,1.5,2\n", error);
+    CHECK(added && added->eaches[0].multiplies() && ManifestEach::addedUnit(added->eaches[0].onArgs[2]) == 10000.0 && toText(*added).contains("{add*10000} amounts=1,1.5,2"));
+    CHECK(ManifestEach::addedUnit("{add*-10000}") == -10000.0 && !ManifestEach::addedUnit("{add*0}") && !ManifestEach::addedUnit("{amount}") && !ManifestEach::addedUnit("{add*x}"));
+    CHECK(!parseManifest("each Dealt Lib> AddStat {pawn} 9 {add*10000} amounts=0,1,2\n", error)); // not factors
+    CHECK(!parseManifest("each Dealt StatHolder AddStat 9 {add*10000} amounts=1,2\n", error) && error.contains("one object")); // a class's objects
+    const auto addedSwitch = parseManifest("each Critical Lib> AddStat {pawn} 9 {add*10000}\n", error);
+    CHECK(addedSwitch && addedSwitch->eaches[0].restores && addedSwitch->eaches[0].amounts.empty() && parseManifest(toText(*addedSwitch), error)->eaches[0].restores);
+    CHECK(!parseManifest("each Critical Lib> AddStat {pawn} 9 {add*10000} unless=Lib>HasStat({pawn},9)\n", error));
+    // A condition asked of a library, in one word: as its words apart.
+    const auto oneWord = parseManifest("each Calm Lib> Set {pawn} 3 / {pawn} 0 unless=Lib>Count({pawn},3) <2\n", error);
+    const auto apart = parseManifest("each Calm Lib> Set {pawn} 3 / {pawn} 0 unless Lib>Count {pawn} 3 <2\n", error);
+    CHECK(oneWord && apart && oneWord->eaches[0].conditionArgs.size() == 2 && oneWord->eaches[0].conditionBelow && toText(*oneWord) == toText(*apart));
+    CHECK(!parseManifest("each Calm Lib> Set {pawn} 3 / {pawn} 0 unless=Count\n", error) && error.contains("unless="));
     const std::string text = toText(*manifest);
     CHECK(text.contains("each Invisibility GuardAIAgent SetSensesEnabled false / true if HasPawn\n") &&
           text.contains("each \"Calm animals\" AnimalAgent SetCalm 1\n"));
@@ -2896,6 +2918,9 @@ static void detectLines()
     const auto chief = parseManifest("mark Chiefs icon=sword +hostile BaseCharacter own ChiefName bar Stats/Health Stats/MaxHealth\n", error);
     CHECK(chief && chief->detects[0].conditions.size() == 1 && chief->detects[0].conditions[0].own &&
           chief->detects[0].conditions[0].path == "ChiefName");
+    const auto titled = parseManifest("mark Chiefs +hostile Fighter_C own title title Maker/Sheet.Rank@ST_Game:Chief.{}01.Name\n", error);
+    CHECK(titled && titled->detects[0].conditions.size() == 1 && toText(*titled) == toText(*reparsed(*titled)));
+    CHECK(!parseManifest("mark Chiefs +hostile Fighter_C own title title ChiefName\n", error)); // a field: there is always one
     CHECK(toText(*chief).contains(" own ChiefName") && toText(*chief) == toText(*reparsed(*chief)));
 
     // Paths that name and color a point.
@@ -2923,6 +2948,12 @@ static void detectLines()
     CHECK(!parseManifest("mark Weapons +held Chest_C state bOpened 0-0\n", error));
     CHECK(!parseManifest("build 1A2B3C4D-123456789\nmark Chests +held Chest_C title Item\n", error));
     CHECK(!parseManifest("build 1A2B3C4D-123456789\nmark Chests Chest_C title +0x2B8@0x12\n", error));
+    // A title by a localization key, the number at the path in it.
+    const auto place = keyedTitle("Config.PlaceId@ST_Game:place_{}_name");
+    CHECK(place && place->path == "Config.PlaceId" && place->text.space == "ST_Game" && place->text.key == "place_{}_name");
+    CHECK(parseManifest("mark Camps Camp_C title Config.PlaceId@ST_Game:place_{}_name\n", error));
+    for (const char* wrong : {"Config.PlaceId@ST_Game:place_name", "Config.PlaceId@place_{}", "@ST_Game:place_{}", "Id@:place_{}"})
+        CHECK(!keyedTitle(wrong) && !parseManifest("mark Camps Camp_C title " + std::string(wrong) + "\n", error));
 
     const auto merchants = parseManifest("build 1-2\nmark Merchants Man_C named " + numbered + " Ann|Bob\n", error);
     CHECK(merchants && needsExe(merchants->detects[0]) && merchants->detects[0].conditions[0].name == "Ann|Bob" && reparsed(*merchants));
@@ -3008,13 +3039,33 @@ static void detectClasses()
         std::string error;
         const auto line = parseManifest("enemies NpcStats_C Stats[1] tagged FoeTags Player kill TakeHit - 100000 {pawn}\n", error);
         CHECK(line && line->enemies && line->enemies->health == "Stats[1]" && line->enemies->tagPath == "FoeTags" &&
-              line->enemies->tag == "Player" && line->enemies->killFunction == "TakeHit" && line->enemies->killArgs.size() == 3);
+              line->enemies->tag == "Player" && line->enemies->kill[0].function == "TakeHit" && line->enemies->kill[0].args.size() == 3);
         const auto again = line ? parseManifest(toText(*line), error) : std::nullopt;
-        CHECK(again && again->enemies->tag == "Player" && again->enemies->killArgs[2] == "{pawn}");
+        CHECK(again && again->enemies->tag == "Player" && again->enemies->kill[0].args[2] == "{pawn}");
         const auto plain = parseManifest("enemies HealthSet Health\n", error); // the GAS form, as before
-        CHECK(plain && plain->enemies->tag.empty() && plain->enemies->killFunction.empty());
+        CHECK(plain && plain->enemies->tag.empty() && plain->enemies->kill.empty());
         CHECK(!parseManifest("enemies NpcStats_C Stats[1] tagged FoeTags\n", error)); // no name
         CHECK(!parseManifest("enemies NpcStats_C Stats[1] extra\n", error));
+    }
+    {
+        // A game whose health only a function library tells, and takes away.
+        std::string error;
+        const std::string health = "GameplayLibrary>GetStat({this},7)", most = "GameplayLibrary>GetStat({this},8)";
+        const std::string text = "enemies Creature " + health + " kill GameplayLibrary>SetStat({this},7,0) GameplayLibrary>Die({this})\n"
+                                 "mark Enemies icon=swords +hostile Creature bar " + health + " " + most + "\n";
+        const auto read = parseManifest(text, error);
+        CHECK(read && read->enemies->kill.size() == 2 && read->enemies->kill[0].objectClass == "GameplayLibrary" &&
+              read->enemies->kill[0].args == std::vector<std::string>({"{this}", "7", "0"}) && read->enemies->kill[1].function == "Die");
+        CHECK(read && toText(*read).contains(text.substr(0, text.find('\n') + 1)));
+        const auto call = libraryCall(health);
+        CHECK(call && call->objectClass == "GameplayLibrary" && call->function == "GetStat" && call->args == std::vector<std::string>({"{this}", "7"}));
+        CHECK(libraryCall("Clock>Now()") && libraryCall("Clock>Now()")->args.empty());
+        for (const char* wrong : {"Stats[1]", "+0x230>+0x5C", "GetStat({this})", ">GetStat({this})", "Lib>({this})", "Lib>GetStat({this}", "Lib>GetStat({this},)"})
+            CHECK(!libraryCall(wrong));
+        CHECK(!parseManifest("enemies Creature " + health + "\n", error)); // such a health cannot be written to 0: how one dies is said
+        CHECK(!parseManifest("enemies Creature " + health + " kill GameplayLibrary>Die({this}) 5\n", error)); // calls alone follow a call
+        CHECK(!parseManifest("enemies Creature GetStat({this},7) kill Die\n", error)); // no library named
+        CHECK(!parseManifest("mark Enemies Creature bar " + health + " GetStat({this},8)\n", error));
     }
     {
         // Whom a character fights, by its own list of names; its health in a stats map, by key.
@@ -3147,6 +3198,12 @@ static void summonLines()
     const auto tableAgain = table ? parseManifest(toText(*table), error) : std::nullopt;
     CHECK(tableAgain && tableAgain->summonTable && tableAgain->summonTable->path == "/Game/Codex/DT_Codex.DT_Codex" &&
           tableAgain->summons[0].row == "Monster_Toad" && tableAgain->summons[1].row == "Bear");
+    // A game without a table: the names by key, the pictures by path.
+    const std::string patterned = "summoner A B\nsummoner table - /Game/UI/Beast_{} ST_Game:beast_{}_name\nsummon Beasts /Game/Wolf.Wolf_C row 12=7\n";
+    const auto byKey = parseManifest(patterned, error);
+    CHECK(byKey && byKey->summonTable->byPattern() && byKey->summons[0].picture == "7" && parseManifest(toText(*byKey), error));
+    CHECK(!parseManifest("summoner A B\nsummoner table - Icon ST_Game:beast_{}_name\n", error));      // no texture's path
+    CHECK(!parseManifest("summoner A B\nsummoner table - /Game/UI/Beast_{} beast_{}_name\n", error)); // no namespace
     const auto pictured = parseManifest("summoner A B {world} text:{row}\nsummoner table /Game/T.T Icon TextLibrary.Translate\n"
                                         "summon Beasts /Game/Wolf.Wolf_C row Wolf=WolfPicture\n", error);
     CHECK(pictured && pictured->summons[0].row == "Wolf" && pictured->summons[0].picture == "WolfPicture" && pictured->summonTable->name == "TextLibrary.Translate");
@@ -3283,6 +3340,10 @@ static void boolArguments()
     using xm::unreal::wayOf;
     CHECK(wayOf(true, false, false) == Forward && wayOf(true, true, false) == Back && wayOf(false, true, false) == Left && wayOf(false, false, false) == Right);
     CHECK(wayOf(false, false, true) == Forward && wayOf(false, true, true) == Back && wayOf(true, true, true) == Left && wayOf(true, false, true) == Right);
+    CHECK(xm::replaced("text:add%20{id}%20{count}", "{id}", "{id}7") == "text:add%20{id}7%20{count}" && xm::replaced("a", "", "b") == "a");
+    using xm::unreal::moveAxisOf; // a game with an action per axis
+    CHECK(moveAxisOf("ia_moveforward") == xm::unreal::MoveAxis::Forward && moveAxisOf("ia_moveright") == xm::unreal::MoveAxis::Side);
+    CHECK(moveAxisOf("ia_movesideways") == xm::unreal::MoveAxis::Side && !moveAxisOf("ia_move") && !moveAxisOf("ia_moveforward_hold"));
     std::vector<std::uint8_t> named12(let.begin(), let.begin() + 18); // the same variable given a name: 0x21, its 12 bytes
     named12.insert(named12.end(), {0x21, 0x78, 0x3B, 0xD9, 0, 0x78, 0x3B, 0xD9, 0, 0, 0, 0, 0});
     CHECK(xm::unreal::letConstants(named12).size() == 1 && xm::unreal::letConstants(named12)[0].constant == 18);
@@ -3634,7 +3695,7 @@ static void worldMapLine()
           error.starts_with("line 4: map place")); // no kind of that type
     CHECK(!parseManifest(line + "map place \"Stash\" at=1,2,3 type=1\n", error) && error.starts_with("line 2: map place")); // no inline pins
     // Another map of the same world: the same pins, not the travel places, and none of its own.
-    const std::string samePins = inlinePins + "map place \"Mill\" at=1,2,3\n" + line + "map pins same\n";
+    const std::string samePins = inlinePins + "map place \"Mill\" at=1,2,3\n" + xm::replaced(line, "worldmap ", "worldmap Second") + "map pins same\n";
     const auto same = parseManifest(samePins, error);
     CHECK(same && same->worldMaps.size() == 2 && same->worldMaps[1].spots.size() == 1 && same->worldMaps[1].spots[0].label == "Stash" &&
           toText(*same).ends_with("map pins same\n") && toText(*parseManifest(toText(*same), error)) == toText(*same));
@@ -3719,6 +3780,31 @@ static void worldMapLine()
     CHECK(travelled && toText(*travelled).contains("map travel gs_transfer_step_C field=\"Trigger ID\"\n"));
     CHECK(!parseManifest(line + "map travel gs_transfer_step_C field=\"Trigger ID\"\n", error) && error.starts_with("line 2: map travel"));
     CHECK(!parseManifest(places + "map travel gs_transfer_step_C field=\n", error) && error.starts_with("line 4: map travel"));
+    // Places named by a localization key with their own number, the game's travel taking that number; a level's own map.
+    const std::string level = "worldmap \"Old Camps\" grid=1x1 tile=4096 right=+X up=-Y origin=-100,-200 scale=0.5 world=Level_Two /Game/UI/T_Map.T_Map 0xA8\n";
+    const std::string numbered = level + "map label ST_Game:map_2_name\nmap places ST_Game:place_{}_name\n"
+                                         "map travel TravelTrigger.Notify field=PlaceId\nmap place \"12\" at=1,2,3\n";
+    const auto camps = parseManifest(numbered, error);
+    CHECK(camps && toText(*camps).contains(numbered));
+    CHECK(camps && camps->worldMaps[0].world == "Level_Two" && camps->worldMaps[0].placesNumbered() && camps->worldMaps[0].labelRow.empty());
+    const auto variants = parseManifest("worldmap Land grid=1x1 tile=64 right=+X up=-Y origin=0,0 scale=1 world=Land_A,Land_B /Game/UI/T_Map.T_Map 0xA8\n", error);
+    CHECK(variants && variants->worldMaps[0].ofWorld("Land_A") && variants->worldMaps[0].ofWorld("land_b") && !variants->worldMaps[0].ofWorld("Land") &&
+          !variants->worldMaps[0].ofWorld(""));
+    CHECK(camps && camps->worldMaps[0].travelClass == "TravelTrigger" && camps->worldMaps[0].travelFunction == "Notify");
+    CHECK(!parseManifest(level + "map places ST_Game:place_{}_name\nmap place Camp at=1,2,3\n", error));       // not a number
+    CHECK(!parseManifest(level + "map places ST_Game:place_{}_name\nmap travel Notify field=PlaceId\n", error)); // no function
+    CHECK(!parseManifest(level + "map places ST_Game:place_name\n", error) && !parseManifest(level + "map label ST_Game\n", error));
+    // The same lines before the first map are every map's; one map above the other, each between its heights.
+    const auto levelAt = [](const std::string& label, const std::string& heights) {
+        return "worldmap " + label + " grid=1x1 tile=64 right=+X up=-Y origin=0,0 scale=1 " + heights + "/Game/UI/T_Map.T_Map 0xA8\n";
+    };
+    const std::string every = "map label ST_Game:map_{}_name\nmap places ST_Game:place_{}_name\nmap travel TravelTrigger.Notify field=PlaceId\n";
+    const auto deep = parseManifest(every + levelAt("7.1", "heights=-50,100.5 ") + "map place 3 at=1,2,3\n" + levelAt("7.2", ""), error);
+    CHECK(deep && deep->worldMaps.size() == 2 && deep->worldMaps[1].travelFunction == "Notify" && deep->worldMaps[1].labelTable == "ST_Game:map_{}_name");
+    CHECK(deep && deep->worldMaps[0].atHeight(-50) && !deep->worldMaps[0].atHeight(100.5) && deep->worldMaps[1].atHeight(1e9));
+    CHECK(deep && parseManifest(toText(*deep), error) && toText(*parseManifest(toText(*deep), error)) == toText(*deep));
+    CHECK(!parseManifest(levelAt("7.1", "heights=5,5 "), error) && !parseManifest(levelAt("7.1", "") + levelAt("7.1", ""), error));
+    CHECK(!parseManifest("map place 3 at=1,2,3\n" + level, error) && !parseManifest("map label /Game/T.T row=A text=Name\n" + level, error));
 }
 
 // The enemies line: where characters other than the player keep their health (for super damage); it round-trips, and a
@@ -7305,6 +7391,8 @@ static void bugReport()
     CHECK(ticketBody({"t", "", "g", "", "", "lua error: ```x```\n"}).find("lua error: '''x'''\n```") != std::string::npos);
     CHECK(withoutName(R"(D:\OneDrive - Player\x, player)", "Player") == R"(D:\OneDrive - %USERNAME%\x, %USERNAME%)");
     CHECK(withoutName("an Al here", "Al") == "an Al here"); // too short to tell from a word
+    CHECK(withoutAccounts("foe 1234-76561190000000001-Foe_C_2, 76561190000000002") == "foe 1234-<account>-Foe_C_2, <account>");
+    CHECK(withoutAccounts("765611900000000011 176561190000000001 7656119") == "765611900000000011 176561190000000001 7656119"); // other numbers
     CHECK(withoutName("maximum, Max", "Max") == "maximum, %USERNAME%");            // inside a word: left alone
     CHECK(withoutName("%USERPROFILE%\\x", "user") == "%USERPROFILE%\\x");          // inside a placeholder: left alone
     CHECK(withoutName("the Game page", "Game") == "the %USERNAME% page");           // a whole word: taken out

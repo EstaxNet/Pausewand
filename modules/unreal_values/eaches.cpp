@@ -10,6 +10,7 @@
 
 #include "eaches.hpp"
 
+#include "enemies.hpp"
 #include "loot.hpp"
 #include "objects.hpp"
 #include "one_request.hpp"
@@ -32,6 +33,7 @@
 #include <cstring>
 #include <deque>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
 #include <format>
@@ -137,6 +139,7 @@ struct Group {
     std::uintptr_t pawn = 0;        // the player's character at the last request: another one means a load
     std::int32_t pawnIndex = -1;    // its index in the object table: a load may make the new one at the old one's address
     std::chrono::steady_clock::time_point settled; // nothing done before then, after a load
+    bool ready = false;                            // nor before the game knows the new character (enemies::knows)
     std::size_t scanAt = 0;          // where the walk of the object table goes on; 0: none under way
     std::chrono::milliseconds walked{}; // time spent on the walk under way
     // The objects the last whole walk found, and the one under way: looked at again every kRecheck without waiting for a
@@ -226,11 +229,12 @@ bool callOn(const xm::unreal::Reader& ue, std::uintptr_t object, const std::stri
     }
     // The return value, else the first out parameter (Blueprint functions give their answer that way).
     if (returned) {
-        const auto fields = ue.fields(function);
-        auto answer = std::ranges::find_if(fields, [](const auto& p) { return (p.flags & xm::unreal::kReturnParm) != 0; });
-        if (answer == fields.end())
-            answer = std::ranges::find_if(fields, [](const auto& p) { return (p.flags & xm::unreal::kOutParm) && p.type == "BoolProperty"; });
-        if (answer != fields.end())
+        auto answer = ue.returnField(function);
+        if (!answer)
+            for (const auto& p : ue.fields(function))
+                if (p.flags & xm::unreal::kOutParm && p.type == "BoolProperty" && !answer)
+                    answer = p;
+        if (answer)
             *returned = answerOf(params.data() + answer->offset, answer->type);
     }
     return true;
@@ -463,15 +467,6 @@ std::optional<xm::unreal::Field> rowField(const xm::unreal::Reader& ue, std::uin
     return found->second;
 }
 
-// A function's return value among its parameters; none when it returns nothing.
-std::optional<xm::unreal::Field> returnField(const xm::unreal::Reader& ue, std::uintptr_t function)
-{
-    for (const auto& field : ue.fields(function))
-        if (field.flags & xm::unreal::kReturnParm)
-            return field;
-    return std::nullopt;
-}
-
 // A bag's list: read where it is kept, or as its function answers, again each time.
 struct RowList {
     std::vector<std::uint8_t> params; // the function's, holding the list answered
@@ -489,7 +484,7 @@ struct RowList {
         const std::uintptr_t function = functionOf(ue, bag, std::string(xm::EachLoot::held(loot.rows).name));
         if (!function || !objects::callFilled(ue, *g_host, bag, function, {}, params).empty())
             return;
-        if (const auto list = returnField(ue, function))
+        if (const auto list = ue.returnField(function))
             at = objects::FieldAt{reinterpret_cast<std::uintptr_t>(params.data()) + static_cast<std::uintptr_t>(list->offset), *list};
     }
     std::uintptr_t structure() const { return at ? at->field.elementStructure : 0; }
@@ -535,7 +530,7 @@ std::optional<std::string> rowWord(const xm::unreal::Reader& ue, const std::stri
     std::vector<std::uint8_t> params;
     if (!function || !objects::callFilled(ue, *g_host, of.bag, function, {std::format("{:X}", of.item)}, params).empty())
         return std::nullopt;
-    const auto answer = returnField(ue, function);
+    const auto answer = ue.returnField(function);
     if (!answer || answer->size <= 0)
         return std::nullopt;
     return "hex:" + xm::bytes::toHex(params.data() + answer->offset, static_cast<std::size_t>(answer->size));
@@ -677,6 +672,47 @@ std::string amountText(const xm::ManifestEach& line, std::optional<float> option
     return line.multiplies() ? std::format("{}", *option) : line.amounts[static_cast<std::size_t>(*option) % line.amounts.size()];
 }
 
+// What each line with {add*<unit>} has given each character still there: a player turned into another one (a
+// transformation) comes back with what was given before (the holder's thread only).
+struct Given {
+    const xm::ManifestEach* line;
+    std::uintptr_t pawn;
+    std::int32_t index; // the character's, to know it freed
+    auto operator<=>(const Given&) const = default;
+};
+std::map<Given, double> g_given;
+
+Given givenNow(const xm::ManifestEach& line)
+{
+    return {&line, g_pawn, objects::indexOf(*g_host, g_pawn)};
+}
+
+// Whether the group's lines have given something to the character of now (`now`), or to one left meanwhile.
+bool gave(const Group& group, bool now)
+{
+    return std::ranges::any_of(g_given, [&](const auto& entry) {
+        const auto& [line, pawn, index] = entry.first;
+        return (pawn == group.pawn && index == group.pawnIndex) == now &&
+               std::ranges::any_of(group.lines, [&line](const xm::ManifestEach& own) { return &own == line; });
+    });
+}
+
+// The word {add*<unit>} replaced by what is still to add for that option, `given` what it will then have given; false when
+// there is nothing to add.
+bool withAdded(const xm::ManifestEach& line, std::vector<std::string>& words, bool on, std::optional<float> option, double& given)
+{
+    const auto word = std::ranges::find_if(words, [](const std::string& w) { return xm::ManifestEach::addedUnit(w).has_value(); });
+    if (word == words.end())
+        return true;
+    const double unit = *xm::ManifestEach::addedUnit(*word);
+    if (on)
+        given = line.amounts.empty() ? unit : option ? std::round((static_cast<double>(*option) - 1) * unit) : 0;
+    const auto before = g_given.find(givenNow(line));
+    const double missing = given - (before == g_given.end() ? 0 : before->second);
+    *word = std::format("{}", missing);
+    return missing != 0;
+}
+
 // The line's call on the object: its function with the on or off arguments, or a tag line's. False if it failed; one
 // with no number to give (nothing worn there) has nothing to do.
 bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestEach& line, bool on, std::optional<float> option)
@@ -690,6 +726,9 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
     std::vector<std::string> words = on ? line.onArgs : line.offArgs;
     if (!line.amounts.empty())
         std::ranges::replace(words, std::string(xm::ManifestEach::kAmount), amountText(line, on ? option : std::nullopt));
+    double given = 0;
+    if (!withAdded(line, words, on, option, given))
+        return true;
     if (line.native())
         return callExe(line, words, object);
     if (line.loot && !line.loot->rows.empty())
@@ -698,7 +737,12 @@ bool act(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manifest
     if (!args)
         return true;
     const std::string& function = on || line.offFunction.empty() ? line.function : line.offFunction;
+    const Given key = givenNow(line); // before the call: the character may leave during it
     const bool called = callOn(ue, object, line.label, function, *args);
+    if (called && given != 0)
+        g_given[key] = given;
+    else if (called)
+        g_given.erase(key);
     g_taken += called && line.loot;
     return called;
 }
@@ -947,7 +991,7 @@ void enterWorld(Group& group, std::uintptr_t pawn, std::int32_t index, std::chro
 {
     group.pawn = pawn;
     group.pawnIndex = index;
-    group.owed |= group.one && !group.applied.empty();
+    group.owed |= group.one && (!group.applied.empty() || gave(group, true));
     group.applied.clear();
     group.pending.clear();
     group.scanAt = 0;
@@ -955,16 +999,20 @@ void enterWorld(Group& group, std::uintptr_t pawn, std::int32_t index, std::chro
     group.known.clear();
     group.walkFound.clear();
     group.settled = now + kSettle;
+    group.ready = !group.one; // a class's objects are there or not
 }
 
 void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
 {
     g_pawn = pawn;
     const auto now = std::chrono::steady_clock::now();
+    std::erase_if(g_given, [&ue](const auto& entry) { return !objects::alive(ue, *g_host, entry.first.pawn, entry.first.index); });
     if (const std::int32_t index = objects::indexOf(*g_host, pawn); pawn != group.pawn || index != group.pawnIndex)
         enterWorld(group, pawn, index, now);
     const bool untold = group.loot && autoloot::tell(0); // what the looks before took, auto loot off or a load since or not
-    if (now < group.settled) {
+    if (now >= group.settled && !group.ready)
+        group.ready = enemies::knows(ue, pawn);
+    if (!group.ready || now < group.settled) {
         group.busy = group.isOn() || group.owed || untold;
         return;
     }
@@ -1006,7 +1054,8 @@ void work(Group& group, const xm::unreal::Reader& ue, std::uintptr_t pawn)
     } else {
         switchedOff(group, ue, pawn);
     }
-    group.busy = !group.applied.empty() || !group.pending.empty() || untold;
+    // Switched off while the player is another character: taken back from the first one when it returns.
+    group.busy = !group.applied.empty() || !group.pending.empty() || untold || gave(group, false);
 }
 
 // A label's row, made with its first line: a switch, or a choice of the line's amounts.

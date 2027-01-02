@@ -25,6 +25,9 @@ struct Fonts {
     ImFont* display = nullptr;  // titles; bold when absent
 };
 
+// What turns a game's texture into what ImGui draws, 0 when it cannot be drawn now; `tile`: as small as a tile shows it.
+using GamePictures = std::function<unsigned long long(void* texture, bool tile)>;
+
 // What the frame around the pages shows.
 struct Chrome {
     std::string game;                     // "My Game"
@@ -32,7 +35,7 @@ struct Chrome {
     std::span<const std::string> activity; // recent banners, most recent first
     std::string notice;                    // the banner of now, shown in the footer while the menu is open
     // What ImGui draws for a tile's picture (Tile::image), 0 if it cannot: given by the graphics backend.
-    std::function<unsigned long long(void* texture)> picture;
+    GamePictures picture;
     // Colors, shapes and type; the menu's own look when null. Kept for the notice and the pointer drawn after the menu.
     const Theme* theme = nullptr;
     // A game picture for the top of the right panel (drawn through `picture`), or null.
@@ -113,7 +116,7 @@ const Hotspot* hotspotAt(std::span<const Hotspot> spots, float x, float y);
 void drawPinned(ImDrawList& draw, const Fonts& fonts, const Menu& menu, const Frame& frame);
 // What drawPicture turns a game's texture into a picture with, menu closed (the modules' overlays); null: none, once they
 // are drawn. drawMenu takes the one in its chrome. `pictures` must outlive its use.
-void usePictures(const std::function<unsigned long long(void* texture)>* pictures);
+void usePictures(const GamePictures* pictures);
 // The theme drawPinned and drawNotice draw with, menu closed (drawMenu takes the one in its chrome).
 void useTheme(const Theme* theme);
 // A banner in the screen's bottom right corner with the menu closed (open, the menu shows it in its footer).

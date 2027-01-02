@@ -130,6 +130,17 @@ inline constexpr Way wayOf(bool swizzled, bool negated, bool forwardFirst)
     return negated ? Way::Left : Way::Right;
 }
 
+// The axis of an input action for one of them alone ("IA_MoveForward", "IA_MoveRight"; lowered); none for any other action.
+enum class MoveAxis { Forward, Side };
+inline constexpr std::optional<MoveAxis> moveAxisOf(std::string_view action)
+{
+    if (action.ends_with("moveforward"))
+        return MoveAxis::Forward;
+    if (action.ends_with("moveright") || action.ends_with("movesideways"))
+        return MoveAxis::Side;
+    return std::nullopt;
+}
+
 // A variable given a constant (a float, an int, a name, a bool): its property's address, and the index of the constant's
 // opcode.
 struct LetConstant {
@@ -242,6 +253,8 @@ public:
     std::uintptr_t findClass(std::string_view className) const;
     // Fields declared by this class only (not its parents), in declaration order.
     std::vector<Field> fields(std::uintptr_t structure) const;
+    // A function's return value among its parameters, of that type if one is asked; none when it returns no such thing.
+    std::optional<Field> returnField(std::uintptr_t function, std::string_view type = {}) const;
     // A structure (ScriptStruct) by name, or 0; and the size of a structure or class (UStruct::PropertiesSize).
     std::uintptr_t findStruct(std::string_view structName) const;
     std::int32_t structSize(std::uintptr_t structure) const;

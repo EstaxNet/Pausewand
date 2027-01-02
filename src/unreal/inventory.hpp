@@ -56,6 +56,10 @@ struct CarriedItem {
 // An FString (character pointer, count with the terminating zero, capacity) as UTF-8.
 std::string readString(const Access& access, const std::uint8_t* bytes);
 
+// An asset's path names its object after a dot: the texture's own name when the manifest leaves it out
+// (/Game/Food/T_bread is /Game/Food/T_bread.T_bread).
+std::string assetPath(std::string path);
+
 // Whether a key's text is one the game does not have: it gives the key back in brackets ("[enUS:OldItem]").
 bool untranslated(const std::string& text, const std::string& key);
 

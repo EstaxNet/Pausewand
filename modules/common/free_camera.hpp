@@ -14,6 +14,7 @@
 #pragma comment(lib, "winmm.lib") // timeBeginPeriod
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -40,6 +41,14 @@ inline constexpr const char* kOffToFly = "Free camera turned off: flying is on";
 inline constexpr const char* kFlyOff = "Fly turned off: the free camera is on";
 // Keys by position (scan codes), for a key the player's bindings do not give.
 inline constexpr UINT kForwardScan = 0x11, kBackScan = 0x1F, kLeftScan = 0x1E, kRightScan = 0x20, kUpScan = 0x12, kDownScan = 0x10;
+// The key going up or down where the game binds none: the one at its place, or `standIn` when the player has given that one to
+// another movement (a jump moved to Q: up and down at once would cancel out).
+inline constexpr int kUpStandIn = VK_SPACE, kDownStandIn = VK_CONTROL;
+template <typename Bound> // whether a virtual key moves the character already
+int spareKey(const Bound& bound, int byPlace, int standIn)
+{
+    return bound(byPlace) ? standIn : byPlace;
+}
 
 // A driver's frames (a camera, a flight): each waited for, then its length.
 class Frames {
@@ -89,18 +98,29 @@ struct Motion {
     bool any(long dx, long dy) const { return forward || side || up || turn || tilt || dx || dy; }
 };
 
+// The virtual key a place of the keyboard has on that layout.
+inline int keyAt(UINT scan, HKL layout)
+{
+    return static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout));
+}
+
 inline Motion heldMotion(HWND window, const Keys& own)
 {
     const HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(window, nullptr));
-    const auto at = [&](UINT scan) { return (GetAsyncKeyState(static_cast<int>(MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout))) & 0x8000) != 0; };
     const auto key = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
+    const auto at = [&](UINT scan) { return key(keyAt(scan, layout)); };
     const auto held = [&](const std::vector<int>& keys) { return float(std::ranges::any_of(keys, key)); };
     const bool bound = own.directions();
     Motion motion;
     motion.forward = bound ? held(own.forward) - held(own.back) : float(at(kForwardScan)) - float(at(kBackScan));
     motion.side = bound ? held(own.right) - held(own.left) : float(at(kRightScan)) - float(at(kLeftScan));
-    motion.up = (bound && !own.up.empty() ? held(own.up) : float(at(kUpScan))) -
-                (bound && !own.down.empty() ? held(own.down) : float(at(kDownScan)));
+    const auto taken = [&](int code) {
+        return bound && std::ranges::any_of(std::array{&own.forward, &own.back, &own.left, &own.right, &own.up, &own.down},
+                                            [&](const std::vector<int>* keys) { return std::ranges::contains(*keys, code); });
+    };
+    const auto spare = [&](UINT scan, int standIn) { return float(key(spareKey(taken, keyAt(scan, layout), standIn))); };
+    motion.up = (bound && !own.up.empty() ? held(own.up) : spare(kUpScan, kUpStandIn)) -
+                (bound && !own.down.empty() ? held(own.down) : spare(kDownScan, kDownStandIn));
     motion.fast = bound && !own.fast.empty() ? held(own.fast) != 0 : key(VK_SHIFT);
     motion.turn = float(key(VK_LEFT)) - float(key(VK_RIGHT));
     motion.tilt = float(key(VK_UP)) - float(key(VK_DOWN));

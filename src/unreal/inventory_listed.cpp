@@ -7,6 +7,7 @@
 
 #include "unreal/reader.hpp"
 #include "core/lower_case.hpp"
+#include "core/replaced.hpp"
 #include "unreal/calls.hpp"
 #include "unreal/details.hpp"
 #include "unreal/inventory.hpp"
@@ -37,10 +38,8 @@ std::uintptr_t functionOf(const Reader& ue, std::uintptr_t object, std::string_v
 // The function's return value's place in its parameters, or -1.
 std::int32_t returnOffset(const Reader& ue, std::uintptr_t function)
 {
-    for (const Field& p : function ? ue.fields(function) : std::vector<Field>{})
-        if (p.flags & kReturnParm)
-            return p.offset;
-    return -1;
+    const auto p = ue.returnField(function);
+    return p ? p->offset : -1;
 }
 
 // A parameter's place in the function's parameters, by its name; -1 without it.
@@ -74,23 +73,20 @@ std::string copyOf(const void* at)
     return std::format("copy:0x{:X}", reinterpret_cast<std::uintptr_t>(at));
 }
 
-// An asset's path names its object after a dot: the texture's own name when the manifest leaves it out
-// (/Game/Food/T_bread is /Game/Food/T_bread.T_bread).
+// The key of `name` by the catalog's pattern: a key with {} standing for it (title=<namespace>:<key>), or a suffix.
+std::string keyFor(const std::string& name, const std::string& pattern)
+{
+    return pattern.contains("{}") ? xm::replaced(pattern, "{}", name) : name + pattern;
+}
+
+} // namespace
+
 std::string assetPath(std::string path)
 {
     if (const std::size_t name = path.rfind('/'); path.find('.', name == std::string::npos ? 0 : name) == std::string::npos)
         path += "." + path.substr(name == std::string::npos ? 0 : name + 1);
     return path;
 }
-
-// The key of `name` by the catalog's pattern: a key with {} standing for it (title=<namespace>:<key>), or a suffix.
-std::string keyFor(const std::string& name, const std::string& pattern)
-{
-    const std::size_t at = pattern.find("{}");
-    return at == std::string::npos ? name + pattern : pattern.substr(0, at) + name + pattern.substr(at + 2);
-}
-
-} // namespace
 
 bool untranslated(const std::string& text, const std::string& key)
 {
@@ -178,7 +174,9 @@ std::vector<std::uintptr_t> Inventory::picturesByPath(Reader& ue, const std::vec
     std::string failed = pathAt < 0 || softAt < 0 ? "no MakeSoftObjectPath or Conv_SoftObjPathToSoftObjRef" : "";
     std::vector<std::vector<std::string>> making;
     for (const std::string& path : paths)
-        making.push_back({"text:" + assetPath(path.starts_with('/') ? path : manifest_.picturesPath + path)});
+        making.push_back({"text:" + assetPath(path.starts_with('/')                  ? path
+                                              : manifest_.picturesPath.contains("{}") ? keyFor(path, manifest_.picturesPath)
+                                                                                      : manifest_.picturesPath + path)});
     std::vector<std::vector<std::uint8_t>> made;
     if (failed.empty())
         failed = askEach(ue, library, make, making, made);

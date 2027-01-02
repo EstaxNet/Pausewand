@@ -298,17 +298,19 @@ struct ArrayHeader {
 std::optional<float> numberOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path)
 {
     const auto at = fieldAt(ue, host, object, path);
-    if (!at)
-        return std::nullopt;
-    const auto read = [&]<typename Number>(Number number, std::uintptr_t address) {
-        return host.read(address, &number, sizeof number) ? std::optional(static_cast<float>(number)) : std::nullopt;
+    return at ? numberIn(host, at->address, at->field) : std::nullopt;
+}
+
+std::optional<float> numberIn(const PwHost& host, std::uintptr_t address, const xm::unreal::Field& field)
+{
+    const auto read = [&]<typename Number>(Number number, std::uintptr_t at) {
+        return host.read(at, &number, sizeof number) ? std::optional(static_cast<float>(number)) : std::nullopt;
     };
-    const std::string& type = at->field.type;
-    if (type == "StructProperty")
-        return read(float{}, at->address + xm::unreal::kAttributeCurrentValue);
-    if (type == "FloatProperty")
-        return read(float{}, at->address);
-    return type == "DoubleProperty" ? read(double{}, at->address) : read(std::int32_t{}, at->address);
+    if (field.type == "StructProperty")
+        return read(float{}, address + xm::unreal::kAttributeCurrentValue);
+    if (field.type == "FloatProperty")
+        return read(float{}, address);
+    return field.type == "DoubleProperty" ? read(double{}, address) : read(std::int32_t{}, address);
 }
 
 std::optional<bool> boolAt(const PwHost& host, std::uintptr_t address, const xm::unreal::Field& field)
@@ -446,10 +448,10 @@ constexpr const char* kTextLibrary = "KismetTextLibrary";
 
 std::vector<std::uint8_t> returned(const xm::unreal::Reader& ue, std::uintptr_t function, const std::vector<std::uint8_t>& params)
 {
-    for (const auto& p : ue.fields(function))
-        if (p.flags & xm::unreal::kReturnParm && p.offset >= 0 && static_cast<std::size_t>(p.offset + p.size) <= params.size())
-            return {params.begin() + p.offset, params.begin() + p.offset + p.size};
-    return {};
+    const auto p = ue.returnField(function);
+    if (!p || p->offset < 0 || static_cast<std::size_t>(p->offset + p->size) > params.size())
+        return {};
+    return {params.begin() + p->offset, params.begin() + p->offset + p->size};
 }
 
 namespace {
@@ -566,11 +568,9 @@ std::string textBy(const xm::unreal::Reader& ue, const PwHost& host, const std::
     std::vector<std::uint8_t> params;
     if (!called || !callFilled(ue, host, library, called, {"text:" + key}, params).empty())
         return {};
-    for (const xm::unreal::Field& p : ue.fields(called))
-        if (p.flags & xm::unreal::kReturnParm && p.type == "StrProperty")
-            if (std::string text = stringOf(host, params.data() + p.offset, kLongest); !xm::unreal::untranslated(text, key))
-                return text;
-    return {};
+    const auto p = ue.returnField(called, "StrProperty");
+    std::string text = p ? stringOf(host, params.data() + p->offset, kLongest) : std::string{};
+    return xm::unreal::untranslated(text, key) ? std::string{} : text;
 }
 
 std::string keyedTextOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t address, std::int32_t space, std::int32_t key)
@@ -580,14 +580,21 @@ std::string keyedTextOf(const xm::unreal::Reader& ue, const PwHost& host, std::u
     if (space < 0 || key < 0 || !host.read(address + static_cast<std::uintptr_t>(space), spaceBytes, 16) ||
         !host.read(address + static_cast<std::uintptr_t>(key), keyBytes, 16))
         return {};
+    return keyedText(ue, host, stringOf(host, spaceBytes, kLongestKey), stringOf(host, keyBytes, kLongestKey)).value_or(std::string{});
+}
+
+std::optional<std::string> keyedText(const xm::unreal::Reader& ue, const PwHost& host, const std::string& space, const std::string& key)
+{
     const auto [texts, find] = library(ue, host, "FindTextInLocalizationTable", kTextLibrary);
     std::int32_t out = -1;
     for (const auto& p : find ? ue.fields(find) : std::vector<xm::unreal::Field>{})
         if (p.name == "OutText")
             out = p.offset;
     const xm::unreal::Read read = readerOf(host);
-    const auto params = calls::findKeyedText(ue, read, texts, find, out, stringOf(host, spaceBytes, kLongestKey),
-                                             stringOf(host, keyBytes, kLongestKey));
+    bool unasked = false;
+    const auto params = calls::findKeyedText(ue, read, texts, find, out, space, key, &unasked);
+    if (unasked)
+        return std::nullopt;
     return params ? textOf(ue, host, reinterpret_cast<std::uintptr_t>(params->data() + out)) : std::string{}; // in this process
 }
 

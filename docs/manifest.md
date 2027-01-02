@@ -107,7 +107,7 @@ what to look for again. The rest of this page lists every line.
   functions of a function library). Or a path from the character, as for an owner.
 - **Arguments** are words in parameter order: numbers, `true` or `false`, `-` for zero, objects as `class:Name`,
   structures as `hex:<bytes>`, strings as `text:<ASCII>` (`text:quest_done`: for a function that only reads its
-  string; one that assigns to it would free memory the game does not own); `{pawn}` is the character, `{Field/Field}` an object reached through the character's
+  string; one that assigns to it would free memory the game does not own; `%20` for a space); `{pawn}` is the character, `{Field/Field}` an object reached through the character's
   fields, `{object:Class}` the first live object of a class (a subsystem a static function wants), `{object:Class>Field/List[2]}` an object reached
   through its fields, the last one possibly a list's by its place (from 0), `{=Function.Field}`
   what another function of the same object gives (called without arguments; a field of its result, or ReturnValue).
@@ -288,6 +288,11 @@ object a path of fields leads to from it (its AI, say). `{range}` among the argu
 Overlay page's range there. Without a hostiles line, `tagged` says who is an enemy: an array
 of names a path from the enemies line's object leads to holds the name (the character's own list of whom it fights).
 With neither, the button is not offered: it would kill no one, so that townsfolk and quest characters are never caught.
+
+A game whose health no field holds has a library of its own functions tell it: the health path is then that function
+and its words, `Class>Function({this},<word>...)`, `{this}` the character, and `kill` is followed by one or more such
+calls, made in order (`enemies Creature GameplayLibrary>GetStat({this},7) kill GameplayLibrary>Die({this})`): such a
+health cannot be set to 0. A `mark` line's `bar` and `posture` take the same.
 Every character has an object of the enemies line's class (an attribute set, a stats component), and its health is a
 path from it: a GAS attribute, a float, or a map's entry (`Stats[1]`). When one that is still alive loses health, its
 health is set to zero, and the game runs its death as it would after a normal blow. A game that does not (a character
@@ -367,6 +372,7 @@ On the Player page, what `show` lines read comes first, then the buttons, then t
 
 ```
 each <label> <class> <function> [arguments] [/ arguments] [off=<function>] [near <metres>] [if|unless <function> [arguments] [<number]]
+each ... [if=|unless=<Class>><Function>(<argument>,<argument>...)] [<number]
 ```
 
 While the switch is on, the function is called once on every object of that class (that class exactly, or with a last
@@ -487,6 +493,15 @@ multiplier; the lines of one label then give the same amounts):
 
 ```
 each "Camera distance" HeroCameraComponent AddDistance name:Distance {amount} 0.5 amounts=0,100,200,300
+```
+
+A function that only adds to a number the game counts in units (10000 for ×1) takes `{add*<unit>}`: what the factor chosen
+adds, less what the line added before, so the number comes back exact at ×1 and nothing builds up in saves. A negative
+unit lessens it (damage taken as a resistance); without `amounts=`, a switch adds the unit and takes it back. Such a line
+names one object (`StatLibrary>`), not every one of a class.
+
+```
+each "Maximum health" StatLibrary> AddStat {pawn} 12 {add*10000} amounts=1,1.5,2
 ```
 
 Another way to name one object, a field of it:
@@ -902,7 +917,8 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   separated by `|`: a character's own list of whom it fights (`tagged Stats/FoeTags Player`), its rank
   (`tagged Sheet/Rank Rank.Chief|Rank.Lord`).
 - `own`: the field such a path leads to (an object, a name, a text) has a value of its own, not its class's default: the
-  name only a boss is given (`own ChiefName`). A line of bosses goes before the enemies', on the same class: a thing is
+  name only a boss is given (`own ChiefName`). `own title`, with a title by its key: the game has that text (a table that
+  names its bosses only). A line of bosses goes before the enemies', on the same class: a thing is
   marked by the first line it passes (a `+hostile` line switched off leaves it to the next ones).
 - `value`: a number reached the same way (an item's price), for the page's minimum value.
 - `+treasure`: the page's treasure detector beeps for these, faster and higher as the player nears the closest one.
@@ -931,7 +947,9 @@ classes separated by `|` make one line (`ShopPin|SmithPin`: every kind of mercha
   the catalog's item of that id. It needs a `build` line: on another build of the game the points keep their label only.
   `named` takes such a path too, with one or more names (`named +0x2B8>+0x20@0x1234560/32 Ann|Bob`): the characters whose
   own id is one of these; on another build the whole line is left out.
-- `+held`, with such a title: marked only while that number is there: a chest emptied leaves the overlay. With `loot`: marked
+- `title Config.PlaceId@ST_Game:place_{}_name`: the text of that localization key in that namespace, in the game's language,
+  `{}` standing for the whole number at the path before the `@` (a place to rest named as the game names it).
+- `+held`, with a title of the game's own table: marked only while that number is there: a chest emptied leaves the overlay. With `loot`: marked
   only when a `lootitem` path names something (unless its title is such a number), for a line of its own before the general one (what holds a weapon:
   `+held Chest_C|Pickup_C state bTaken|bOpened 0-0 loot Row /Game/DT_Loot.DT_Loot lootitem Parts/Weapons/Id`).
 - `stolen`, `locked`: a bool that, set, marks the point as theft (red) or locked (a padlock).
@@ -993,6 +1011,7 @@ recipes WorkshopSystem GetKnownRecipes RecipeTable Ingredients
 summoner <class> <function> <arguments> [then <class or {made}> <function> <arguments>]...
 summon <group> </class/path.Class_C> ["title"] [row <name>]
 summoner table </table/path.Table> <picture field> <name field>
+summoner table - </texture/path with {}> <namespace>:<key with {}>
 ```
 
 Summon lines without a summoner line are refused. The Summon page, after the inventory pages, is a grid of the summon lines' creatures, filed by group. Enter makes the
@@ -1042,6 +1061,9 @@ a variant keeps its own title with its base's picture. The pictures need the inv
 from a texture to the Direct3D one) and load in the background, twenty a second; a creature without a row keeps its letter.
 `row Wolf=WolfPicture` takes the picture from another row. Instead of a name field, the table line may give a static
 function (`Class.Function`, a string in, a string out): given a line's row, it gives its name in the game's language.
+A game without such a table gives `-`, its textures' path and the localization key of its names, `{}` standing for the
+line's row (for the picture after its `=`, in the path): `summoner table - /Game/UI/Beast_{} ST_Game:beast_{}_name`.
+There, `row 12=-` is a creature without a picture.
 
 A game that makes a character by an id of its own takes it from the line's row, `text:{row}` among the summoner's words,
 with `{world}`, the character's world. Two kinds of creatures each made by a function of its own: both steps, the one that
@@ -1168,7 +1190,7 @@ Every model:
 ```
 catalog <definition class> <tag field> <title field> [description field]
 exclude <tag prefix, title or category>          (repeatable)
-gold <class> <function> [arguments]              (optional: "Add gold")
+gold <class> <function> [arguments]              (optional: "Add gold"; {count} the amount)
 detail <label> <field> [<field>]                 (optional, repeatable: a number shown with an item)
 icon <field> <hex offsets>                       (optional: the item's picture)
 ```
@@ -1240,16 +1262,17 @@ catalog <row structure of the pictures> - title=<class>.<function> [describe=<su
 catalog +kind <kind> <id>[:<texts' id>][=<picture's row>],...                (repeatable: lines of one kind add up)
 detail <label> <id>=<number>,...                                             (optional; lines of one label add up)
 icon <row icon field> <hex offsets>
-carried <class> <function> <arguments>
+carried <class> <function> <arguments>                                       (optional: no page of the items carried without it)
 give <function> <arguments>
-remove <function> <arguments>
+remove <function> <arguments>                                                (optional; needs carried)
 ```
 
 `title=` names a static function giving the text of a key in the game's language: an item's id gives its name, the id and
 `describe=`'s suffix its description; an id without a text takes the one of the id after its `:`, for a game that keeps an
 item's texts under another name (`Cola:pack_Cola`), else of its picture's row (a recipe named after what it makes), and is
 left out without either. An item's picture is the row of its id in the DataTables of that structure, or the row after `=`. `carried` is the function telling how many are carried (an int).
-Arguments may use `{tag}` (the id as a name), `text:{id}` (as a string), `{count}` and `-{count}` (the quantity taken
+Arguments may use `{tag}` (the id as a name), `text:{id}` (as a string; within a text too, for a game's console command:
+`text:additem%20{id}%20{count}`), `{count}` and `-{count}` (the quantity taken
 away, for a function that adds a negative one). All the items are asked in a few passes of the game's thread. Such items
 have no definition to read numbers from: a `detail` line gives them, item by item (`detail Weight Bread=0.2,Medkit=0.1`),
 best written by a tool from the game's data into an included file.
@@ -1270,7 +1293,7 @@ Items named under different keys: several, separated by `|` (`title=ST_Game:txt_
 item without a text under one taking the next one's.
 A game without a table of pictures gives `-` for the row structure and `pictures=<path>`: each item's `=` then names its
 texture's path after it (`Food/T_bread`, its object's name added when left out; a whole path when it starts with
-`/`). A listed catalog may have no `remove` line: its items are then only added.
+`/`). With `{}` in `pictures=`, an item's texture is the one of its id, or of what follows its `=` (`pictures=/Game/UI/Icon_{}`). A listed catalog may have no `remove` line: its items are then only added.
 
 ```
 inventory Console
@@ -1449,6 +1472,16 @@ within its picture, so its line comes before the world's.
 worldmap Castle grid=1x1 tile=1024 right=+X up=-Y origin=0,0 scale=0.02 floors=-500,0,450 /Game/UI/T_Castle_{floor}.T_Castle_{floor} 0xA8 0x10 0xC0 0x20
 ```
 
+Several maps the game draws of one place, one above the other (a cave's depths), each to look at: a line each, with
+`heights=<lowest>,<highest>` before the path. What is at another height is on another of them. `world=<name>`, before the
+path too: the map of one level only, by its world's name (as for `title`; several with commas, a
+level's variants), in a game whose levels share their coordinates.
+The character and what is around show on it only there.
+
+```
+worldmap 12 grid=1x1 tile=4096 right=+X up=-Y origin=-5000,-8000 scale=0.02 world=Cave_Main heights=-300,900 /Game/UI/T_Cave_1.T_Cave_1 0xA8 0x10 0xC0 0x20
+```
+
 A map the game draws from a virtual texture has no texture to load whole: its path is then `chunk:` and the id (24 hex
 digits) of the file holding its tiles in the game's IoStore containers (a `.ubulk`), without offsets. The menu reads the
 file itself: tiles of 128 pixels with a border of 4, BC3 or BC1, each packed with zlib (Unreal 4) or as they are, each level after 4 bytes (Unreal 5: the level
@@ -1475,6 +1508,10 @@ map pins same
 map pins inline [state=saves:<folder>]
 map pin "<label>" types=<table>[:<prefix>][?<column>],... icon=<icon> [names=<class>.<function>] [travel=<class>.<function>] [state=none]
 map label <DataTable path> row=<row> text=<its text field>
+map label <namespace>:<key>
+map places <namespace>:<key with {}>
+map place <number> at=<x>,<y>,<z>
+map travel <class>.<function> field=<its int field>
 ```
 
 Every line about the map is `map <aspect>`: what it acts on first, the rest named. A value holding spaces is quoted
@@ -1488,6 +1525,14 @@ key), read in the game's language for every row no `map place` line names. A pla
 there; with `map travel`, the game's own travel takes it there instead, as its map's buttons do: an actor of that class
 (its name, or its path `/Game/.../X.X_C`) spawned with its string field set to the row's name, which loads the place's
 levels before moving the character (a direct move can leave the world there half loaded).
+
+For a game that numbers its places and keeps no table of them: `map places <namespace>:<key with {}>`, then each place as
+`map place <number> at=<x>,<y>,<z>`, named in the game's language by that localization key with its number in it. Their
+`map travel` names a class and its function: an object of that class is made, its int field set to the place's number, and
+the function called with its one parameter, a structure whose `World` and `Owner` are the level and the character. Such a
+travel goes to any level. Written before the first `worldmap`, these two lines and `map label <namespace>:<key>` are every
+map's; the key's `{}` is then the number each map's label begins with (`12.2`: 12). Maps the game gives one name are
+numbered in their order.
 
 `map place "<label>" at=<x>,<y>,<z>`, after the `worldmap` line, with no table: a place of its own at that world
 location (Unreal units), for a game that keeps its places out of DataTables. Its label is translated the same way;

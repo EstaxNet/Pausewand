@@ -20,6 +20,9 @@ inline constexpr const char* kNewIssue = "https://github.com/EstaxNet/Pausewand/
 // in other forms than the profile's path (a short 8.3 path, a folder elsewhere).
 std::string withoutName(std::string text, const std::string& name);
 
+// `text` with each Steam account number in it written <account>: a game may put its player's in the names of what it makes.
+std::string withoutAccounts(std::string text);
+
 // `text`'s first `bytes` bytes at most, never cut inside a UTF-8 character.
 std::string cut(const std::string& text, std::size_t bytes);
 

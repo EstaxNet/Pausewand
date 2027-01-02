@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 The Pausewand authors
 
+#include "../modules/common/free_camera.hpp"
 #include "host/iat.hpp"
 #include "host/input_guard.hpp"
 #include "host/log.hpp"
@@ -141,8 +142,18 @@ static void delayedImportReplaced()
     CHECK(XInputGetState(0, &state) == 0xBEEF);
 }
 
+// A camera's key up or down by its place, unless the player moves with that key.
+void testSpareKey()
+{
+    namespace freecam = xm::modules::freecam;
+    const auto jumpOnQ = [](int vk) { return vk == 'Q'; };
+    CHECK(freecam::spareKey(jumpOnQ, 'Q', freecam::kDownStandIn) == VK_CONTROL);
+    CHECK(freecam::spareKey(jumpOnQ, 'E', freecam::kUpStandIn) == 'E');
+}
+
 int main()
 {
+    testSpareKey();
     delayedImportReplaced();
     pressBecomesRelease();
     mouseStillAndReleased();

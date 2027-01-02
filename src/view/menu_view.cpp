@@ -36,7 +36,7 @@ std::string sliderText(const Slider& slider)
 // Where each clickable thing is drawn, filled during drawMenu.
 std::vector<Hotspot>* g_spots = nullptr;
 // What ImGui draws for a tile's picture, from Chrome::picture, during drawMenu.
-const std::function<unsigned long long(void*)>* g_picture = nullptr;
+const GamePictures* g_picture = nullptr;
 void* g_artwork = nullptr;              // Chrome::artwork, while drawMenu runs
 ImTextureData* g_themeArtwork = nullptr; // Chrome::themeArtwork, the same
 ImVec2 g_pointer{-1.0f, -1.0f};          // Chrome::pointerX and pointerY, the same
@@ -1070,7 +1070,7 @@ float detailArt(ImDrawList& draw, const Box& detailBox, float artHeight, float p
     if (g_themeArtwork && g_themeArtwork->Width > 0 && g_themeArtwork->Height > 0) {
         art._TexData = g_themeArtwork;
         aspect = aspectOf(*g_themeArtwork);
-    } else if (const unsigned long long id = g_artwork && g_picture && *g_picture ? (*g_picture)(g_artwork) : 0) {
+    } else if (const unsigned long long id = g_artwork && g_picture && *g_picture ? (*g_picture)(g_artwork, false) : 0) {
         art._TexID = static_cast<ImTextureID>(id);
     }
     if (!art._TexData && art._TexID == ImTextureID_Invalid)
@@ -1393,12 +1393,13 @@ void rail(ImDrawList& draw, const Box& box, const Menu& menu, float s)
     }
 }
 
-// What draws an image a module gave: its own picture's texture, else the game texture's id; false when neither is there.
-bool textureOf(const void* image, ImTextureRef& ref)
+// What draws an image a module gave: its own picture's texture, else the game texture's id (`tile`: as small as a tile
+// shows it); false when neither is there.
+bool textureOf(const void* image, ImTextureRef& ref, bool tile)
 {
     ImTextureData* own = image ? modulePictureTexture(image) : nullptr;
     const bool game = image && !isModulePicture(image); // a module's picture is never a game texture
-    const unsigned long long id = game && g_picture && *g_picture ? (*g_picture)(const_cast<void*>(image)) : 0;
+    const unsigned long long id = game && g_picture && *g_picture ? (*g_picture)(const_cast<void*>(image), tile) : 0;
     if (!id && !own)
         return false;
     ref = ImTextureRef(static_cast<ImTextureID>(id));
@@ -1413,7 +1414,7 @@ bool drawPictureIn(ImDrawList& draw, const void* image, float x0, float y0, floa
                    float v1, unsigned int tint)
 {
     ImTextureRef ref;
-    if (!textureOf(image, ref))
+    if (!textureOf(image, ref, false))
         return false;
     draw.AddImage(ref, {x0, y0}, {x1, y1}, {u0, v0}, {u1, v1}, tint);
     return true;
@@ -1426,7 +1427,7 @@ void picture(ImDrawList& draw, const Pen& pen, const Box& box, const Tile& tile,
                                        IM_COL32(226, 161, 59, 255),  IM_COL32(143, 209, 143, 255), IM_COL32(201, 162, 122, 255)};
     // A picture the module made from its own pixels, else the game's own texture.
     ImTextureRef ref;
-    const bool shown = textureOf(tile.image, ref);
+    const bool shown = textureOf(tile.image, ref, true);
     draw.AddRectFilled({box.x0, box.y0}, {box.x1, box.y1}, shown && (th().tilePicture >> 24) ? th().tilePicture : th().well, radius);
     // The picture, as large as a square in the box allows: a module's own in its proportions (a game's texture tells none).
     if (shown) {
@@ -2301,7 +2302,7 @@ void drawLoading(ImDrawList& draw, const Fonts& fonts, float x0, float y0, float
     Pen{draw, fonts.regular, 17.0f * s}.center(x0, x1, cy + 44.0f * s, 30.0f * s, th().muted, xm::shown(text).c_str());
 }
 
-void usePictures(const std::function<unsigned long long(void*)>* pictures)
+void usePictures(const GamePictures* pictures)
 {
     g_picture = pictures;
 }

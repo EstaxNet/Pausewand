@@ -957,8 +957,9 @@ void addInventory(const PwHost* host, const xm::Manifest& manifest)
             }(),
             manifest.processEventSlot);
         // A game that cannot take an item back (a listed catalog without a remove line): no Remove button.
-        xm::modules::addGrid(host, "Inventory", "Add", "inventory", fillCarried, addCarried,
-                             manifest.inventory->takesBack() ? removeCarried : nullptr);
+        if (manifest.inventory->counts())
+            xm::modules::addGrid(host, "Inventory", "Add", "inventory", fillCarried, addCarried,
+                                 manifest.inventory->takesBack() ? removeCarried : nullptr);
         xm::modules::addGrid(host, "Add items", "Add", "add", fillCatalog, addCatalog);
         g_inventory->onMissing(reportMissing);
         g_inventory->onIcon([](std::uintptr_t texture) { g_host->keep(reinterpret_cast<void*>(texture)); });
@@ -1091,7 +1092,8 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         // One list for both: the map takes a thing's line by its index in the overlay's.
         const std::vector<xm::ManifestDetect> detects = detectsOf(*manifest);
         unrealoverlay::start(host, *g_holder, detects, // its page after the World page
-                       {.catalog = [] { return g_inventory ? g_inventory->catalog() : std::vector<xm::unreal::CatalogItem>{}; },
+                       {.calls = {commands::objectOf, commands::argumentOf},
+                        .catalog = [] { return g_inventory ? g_inventory->catalog() : std::vector<xm::unreal::CatalogItem>{}; },
                         // The game's list, read by the enemies module (an enemies line); without that line the test
                         // marks no one, rather than every character passing the line's conditions.
                         .hostile = manifest->hostiles ? unrealoverlay::Hostile(enemies::hostileTest) : unrealoverlay::Hostile{},
@@ -1131,7 +1133,7 @@ PW_EXPORT bool pw_module_start(const PwHost* host)
         summons::start(host, *g_holder, *manifest->summoner, manifest->unsummon, manifest->summons,
                        {{commands::objectOf, commands::argumentOf}, manifest->enemies ? summons::Kill(enemies::kill) : summons::Kill{},
                         manifest->enemies ? summons::Dead(enemies::dead) : summons::Dead{},
-                        manifest->enemies && manifest->enemies->killOnce && !manifest->enemies->killFunction.empty()},
+                        manifest->enemies && manifest->enemies->killOnce && !manifest->enemies->kill.empty()},
                        {manifest->summonTable, manifest->inventory ? manifest->inventory->iconPath : std::vector<std::int32_t>{}});
     return true;
 }

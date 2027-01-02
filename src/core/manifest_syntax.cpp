@@ -379,6 +379,17 @@ std::vector<std::string> wordsOf(const std::string& text)
     return {std::istream_iterator<std::string>(in), {}};
 }
 
+std::optional<std::string> takeOption(std::vector<std::string>& words, std::string_view name)
+{
+    const std::string prefix = std::string(name) + "=";
+    const auto at = std::ranges::find_if(words, [&](const std::string& word) { return word.starts_with(prefix); });
+    if (at == words.end())
+        return std::nullopt;
+    std::string value = at->substr(prefix.size());
+    words.erase(at);
+    return value;
+}
+
 std::optional<std::vector<std::string_view>> commaParts(std::string_view text)
 {
     std::vector<std::string_view> parts;

@@ -108,6 +108,8 @@ std::optional<FieldAt> fieldAt(const xm::unreal::Reader& ue, const PwHost& host,
 
 // The number a path of fields ends at: an attribute (its current value), a float, a double, else an int; none if unread.
 std::optional<float> numberOf(const xm::unreal::Reader& ue, const PwHost& host, std::uintptr_t object, std::string_view path);
+// The same, of a field already found.
+std::optional<float> numberIn(const PwHost& host, std::uintptr_t address, const xm::unreal::Field& field);
 // A bool field's value, its place given without the byte its bit is in; none if unread. Its whole byte when its bit was not
 // read: not for one sharing its byte with others.
 std::optional<bool> boolAt(const PwHost& host, std::uintptr_t address, const xm::unreal::Field& field);
@@ -197,6 +199,10 @@ inline constexpr std::size_t kFStringBytes = 16;
 // The text of an FString (its 16 bytes at `fstring`, in our memory: its data pointer into the game's, its count with
 // the final zero, its capacity) in UTF-8; "" when empty, unreadable, or longer than `most` characters.
 std::string stringOf(const PwHost& host, const void* fstring, std::int32_t most);
+
+// The text the engine's tables keep under that namespace and key, in the game's language; "" without one. None when the
+// game did not take the question (paused, loading): to ask again, not to keep as no text.
+std::optional<std::string> keyedText(const xm::unreal::Reader& ue, const PwHost& host, const std::string& space, const std::string& key);
 
 // What an FText at `address` (in the game's memory) shows, in the game's language: KismetTextLibrary.Conv_TextToString
 // reads it (a translated text keeps its string behind the engine's text tables). "" if it cannot. The holder's thread.

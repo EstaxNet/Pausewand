@@ -7,6 +7,7 @@
 #include "overlay.hpp"
 
 #include "first_person.hpp"
+#include "library.hpp"
 #include "objects.hpp"
 #include "../common/module.hpp"
 #include "../common/overlay.hpp"
@@ -23,11 +24,13 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace unrealoverlay {
@@ -58,6 +61,7 @@ Sources g_sources;
 // Where the game's "show the mouse cursor" bit is (its player controller's bShowMouseCursor) and its mask, found by
 // each look; 0 while unknown. Read at each frame to hide the marks over the game's map and menus.
 constexpr unsigned long long kSlowMs = 50; // a look or a pass longer than this is logged: the holder's other work waits meanwhile
+constexpr unsigned long long kSlowSaidMs = 60000; // a slow look said once in this long: in a game of many objects, each of them is
 std::atomic<std::uintptr_t> g_cursorAt = 0;
 std::atomic<std::uint8_t> g_cursorMask = 0;
 std::unordered_set<std::uintptr_t> g_missing; // the holder's thread only
@@ -75,7 +79,7 @@ std::uintptr_t definitionOf(const xm::unreal::Reader& ue, std::uintptr_t object,
 std::optional<objects::FieldAt> lineField(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line,
                                           std::string_view path);
 // A number a path of fields leads to: an attribute's current value, a float or an int; 0 if unreadable.
-float numberAt(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& path);
+std::optional<float> numberAt(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& path);
 
 // Where the camera's view is (PlayerCameraManager's CameraCachePrivate.POV), and the places in it, as reflection gives
 // them: a location and a rotation of doubles (UE5) or floats (UE4), the field of view, the aspect ratio (-1 if none).
@@ -209,6 +213,26 @@ std::string titleOf(std::uintptr_t definition)
 {
     const auto found = g_titles.find(definition);
     return found == g_titles.end() ? std::string{} : found->second;
+}
+
+// What names an object: the text of its line's key (a place's id in it), each asked of the engine once; else its item's title.
+std::string pointTitle(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::ManifestDetect& line, std::uintptr_t definition)
+{
+    static std::unordered_map<std::string, std::string> texts; // by key; the holder's thread only
+    const auto keyed = xm::keyedTitle(line.titlePath);
+    if (!keyed)
+        return definition ? titleOf(definition) : std::string{};
+    const auto field = objects::fieldAt(ue, *g_host, object, keyed->path);
+    std::int32_t id = 0;
+    if (!field || field->field.type != "IntProperty" || !readGame(field->address, &id, 4) || !id)
+        return {};
+    const std::string key = keyed->text.keyOf(std::to_string(id));
+    if (const auto known = texts.find(key); known != texts.end())
+        return known->second;
+    if (!calls::worldSettled(ue))
+        return {};
+    const auto text = objects::keyedText(ue, *g_host, keyed->text.space, key);
+    return text ? texts[key] = *text : std::string{}; // not asked: again at the next look
 }
 
 // Whether `object` is of one of the classes a mark line names, separated by '|' (the kinds of merchants).
@@ -349,6 +373,44 @@ overlay::Place markedAt(const std::array<double, 3>& at)
     return metres({at[0], at[1], at[2] + kLiftCm});
 }
 
+// The bars' paths that are a library's function (a game that keeps no health in reflection), and what each answered about
+// the characters near at the last look. The holder's thread only.
+std::map<std::string, xm::ManifestCall, std::less<>> g_answered;
+std::map<std::pair<std::uintptr_t, std::string>, float> g_answers;
+
+// The paths a line's bars are read at, "" for one it has not got.
+std::array<std::string_view, 4> barPaths(const xm::ManifestDetect& line)
+{
+    return {line.barPath, line.barMaxPath, line.posturePath, line.postureMaxPath};
+}
+
+// Asks them about the characters around, all at once. The game busy (paused, loading): as they were.
+void askNumbers(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::array<double, 3>& here, const overlay::Asked& asked)
+{
+    std::vector<library::Question> questions;
+    std::vector<std::pair<std::uintptr_t, std::string>> about;
+    for (const Candidate& candidate : g_candidates) {
+        std::set<std::string_view> paths; // each once, whatever the lines it may answer
+        for (const std::size_t l : *candidate.lines)
+            for (const std::string_view path : barPaths(g_lines[l]))
+                if (asked.lines[l] && g_answered.contains(path))
+                    paths.insert(path);
+        if (paths.empty() || candidate.object == pawn || !nearby(ue, candidate, here, asked.range) || objects::isDefault(ue, candidate.object))
+            continue;
+        for (const std::string_view path : paths) {
+            questions.push_back({&g_answered.find(path)->second, candidate.object});
+            about.emplace_back(candidate.object, path);
+        }
+    }
+    const auto answers = questions.empty() ? std::vector<std::optional<float>>{} : library::numbers(ue, g_sources.calls, pawn, questions);
+    if (answers.empty() && !questions.empty())
+        return;
+    g_answers.clear();
+    for (std::size_t i = 0; i < answers.size(); ++i)
+        if (answers[i])
+            g_answers[about[i]] = *answers[i];
+}
+
 // What a candidate is now: the point it makes, or none (freed, out of range, used up, switched off, below the minimum
 // value, dead).
 std::optional<Found> pointOf(const xm::unreal::Reader& ue, std::uintptr_t pawn, const Candidate& candidate, const std::array<double, 3>& here,
@@ -421,10 +483,8 @@ std::optional<Found> pointOf(const xm::unreal::Reader& ue, std::uintptr_t pawn, 
     if (ue.isA(actor, "Pawn")) // a character walks: its marker follows it at each frame
         point.placeAt = placeKept(ue, actor);
     // What names, colors and marks it: its item's title and price, its rarity, theft, a lock.
-    if (definition) {
-        point.title = titleOf(definition);
-        point.missing = g_missing.contains(definition);
-    }
+    point.title = pointTitle(ue, object, line, definition);
+    point.missing = definition && g_missing.contains(definition);
     if (priced && !point.title.empty())
         point.value = value; // a price is said with an item's own name
     std::uint8_t flag = 0;
@@ -435,15 +495,15 @@ std::optional<Found> pointOf(const xm::unreal::Reader& ue, std::uintptr_t pawn, 
         point.color = screen::kTheftColor; // over its rarity's
     point.locked = readAt(line.lockedPath, &flag, 1) && flag;
     if (!line.barPath.empty()) {
-        const float now = numberAt(ue, object, line.barPath), most = numberAt(ue, object, line.barMaxPath);
+        const float now = numberAt(ue, object, line.barPath).value_or(0), most = numberAt(ue, object, line.barMaxPath).value_or(0);
         if (now <= 0)
             return std::nullopt; // dead
         if (!line.neutral) // a passer-by's health is not drawn
             point.bar = most > 0 ? std::clamp(now / most, 0.0f, 1.0f) : 1.0f;
     }
     if (!line.posturePath.empty())
-        if (const float most = numberAt(ue, object, line.postureMaxPath); most > 0)
-            point.posture = std::clamp(numberAt(ue, object, line.posturePath) / most, 0.0f, 1.0f);
+        if (const float most = numberAt(ue, object, line.postureMaxPath).value_or(0); most > 0)
+            point.posture = std::clamp(numberAt(ue, object, line.posturePath).value_or(0) / most, 0.0f, 1.0f);
     return Found{std::move(point), object, candidate.index, actor};
 }
 
@@ -484,7 +544,7 @@ std::vector<std::size_t> usedUp(const xm::unreal::Reader& ue, const std::vector<
         if (std::ranges::contains(now, Seen{object, objectIndex, l}) || !asked.lines[l] || !shown(ue, object, objectIndex))
             continue; // still there, switched off, or freed (another object may be at its address)
         const xm::ManifestDetect& line = g_lines[l];
-        if ((passes(ue, object, line, false) && !passes(ue, object, line)) || (!line.barPath.empty() && numberAt(ue, object, line.barPath) <= 0))
+        if ((passes(ue, object, line, false) && !passes(ue, object, line)) || (!line.barPath.empty() && numberAt(ue, object, line.barPath).value_or(1) <= 0))
             done.push_back(l);
     }
     before = std::move(now);
@@ -538,10 +598,9 @@ std::atomic<bool> g_characterHides{false};
 bool characterSays(const xm::unreal::Reader& ue, std::uintptr_t pawn, const std::string& name)
 {
     const std::uintptr_t function = calls::findFunction(ue, ue.classOf(pawn), name);
-    const auto fields = function ? ue.fields(function) : std::vector<xm::unreal::Field>{};
-    const auto answer = std::ranges::find_if(fields, [](const auto& p) { return (p.flags & xm::unreal::kReturnParm) && p.type == "BoolProperty"; });
+    const auto answer = ue.returnField(function, "BoolProperty");
     std::vector<std::uint8_t> params;
-    const std::string failed = answer == fields.end() ? "no such function giving a bool" : objects::callFilled(ue, *g_host, pawn, function, {}, params);
+    const std::string failed = !answer ? "no such function giving a bool" : objects::callFilled(ue, *g_host, pawn, function, {}, params);
     if (calls::notTaken(failed)) // the game paused or loading: as it answered at the last look
         return g_characterHides;
     static std::set<std::string> told; // the holder's thread only
@@ -587,16 +646,32 @@ void leavePassersBy(std::vector<Found>& points)
     std::erase_if(points, [&](const Found& found) { return g_lines[found.point.line].neutral && marked.contains(found.actor); });
 }
 
+// What each part of a look took, for the log: "camera 3, walk 12" (milliseconds).
+class Laps {
+public:
+    void end(std::string_view part)
+    {
+        const unsigned long long now = GetTickCount64();
+        text_ += std::format("{}{} {}", text_.empty() ? "" : ", ", part, now - std::exchange(last_, now));
+    }
+    const std::string& text() const { return text_; }
+
+private:
+    unsigned long long last_ = GetTickCount64();
+    std::string text_;
+};
+
 // What the mark lines name around the player, now; only where the character is, without asked.points; none while it is
 // nowhere. The holder's thread.
 std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t pawn, const overlay::Asked& asked)
 {
     const unsigned long long started = GetTickCount64();
+    Laps laps;
     findCamera(ue, pawn);
     if (g_sources.hideWithCursor)
         findCursor(ue, pawn);
     askCharacter(ue, pawn);
-    const unsigned long long cameraAt = GetTickCount64();
+    laps.end("camera");
     const auto here = pawn ? objects::placeOf(ue, *g_host, pawn) : std::nullopt;
     if (!here)
         return std::nullopt;
@@ -606,23 +681,26 @@ std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t p
     if (!asked.points)
         return seen;
     walk(ue);
-    const unsigned long long walkedAt = GetTickCount64();
+    laps.end("walk");
     takeTitles(pawn);
-    const unsigned long long titledAt = GetTickCount64();
+    laps.end("titles");
     const bool settled = objects::settled(*g_host, pawn);
     const auto hostile = settled ? hostileTest(ue, pawn, asked) : nullptr;
-    const unsigned long long hostileAt = GetTickCount64();
+    laps.end("hostile");
     static const Attitudes kUnasked;
     const Attitudes& attitudes = settled && g_sources.attitude ? attitudesNow(ue, pawn, *here, asked.range) : kUnasked;
-    const unsigned long long attitudesAt = GetTickCount64();
+    laps.end("attitudes");
+    if (settled && !g_answered.empty())
+        askNumbers(ue, pawn, *here, asked);
+    laps.end("numbers");
     askRecipes(ue, pawn, settled);
-    const unsigned long long recipesAt = GetTickCount64();
+    laps.end("recipes");
     std::vector<Found> points;
     for (const Candidate& candidate : g_candidates)
         if (auto point = pointOf(ue, pawn, candidate, *here, asked, hostile, attitudes))
             points.push_back(std::move(*point));
     leavePassersBy(points);
-    const unsigned long long pointsAt = GetTickCount64();
+    laps.end("points");
     static unsigned long long lookedAt = 0;
     seen.done = usedUp(ue, points, asked, started - lookedAt < kFollowedMs);
     lookedAt = GetTickCount64();
@@ -631,16 +709,21 @@ std::optional<overlay::Look> look(const xm::unreal::Reader& ue, std::uintptr_t p
     seen.read.assign(g_lines.size(), true);
     if (auto marker = settled ? markerPoint(ue, pawn, *here) : std::nullopt)
         seen.points.push_back(std::move(*marker));
-    if (const unsigned long long took = GetTickCount64() - started; took > kSlowMs)
-        say(std::format("overlay: a look took {} ms ({} points of {} candidates; camera {}, walk {}, titles {}, hostile {}, attitudes {}, recipes {}, "
-                                        "points {})", took, points.size(), g_candidates.size(), cameraAt - started, walkedAt - cameraAt,
-                                        titledAt - walkedAt, hostileAt - titledAt, attitudesAt - hostileAt, recipesAt - attitudesAt, pointsAt - recipesAt));
+    static unsigned long long saidAt = 0;
+    if (const unsigned long long took = GetTickCount64() - started; took > kSlowMs && (!saidAt || started - saidAt > kSlowSaidMs)) {
+        saidAt = started;
+        say(std::format("overlay: a look took {} ms ({} points of {} candidates; {})", took, points.size(), g_candidates.size(), laps.text()));
+    }
     return seen;
 }
 
-float numberAt(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& path)
+// A bar's number: 0 for a field that cannot be read; none for what a library was not asked about (out of range by now).
+std::optional<float> numberAt(const xm::unreal::Reader& ue, std::uintptr_t object, const std::string& path)
 {
-    return objects::numberOf(ue, *g_host, object, path).value_or(0);
+    if (!g_answered.contains(path))
+        return objects::numberOf(ue, *g_host, object, path).value_or(0);
+    const auto answer = g_answers.find({object, path});
+    return answer == g_answers.end() ? std::nullopt : std::optional(answer->second);
 }
 
 // A loot table's rows by name and its row structure, read once it is there (the holder's thread).
@@ -799,7 +882,7 @@ std::uintptr_t definitionOf(const xm::unreal::Reader& ue, std::uintptr_t object,
 {
     if (const auto text = xm::numberedText(line.titlePath))
         return numberedDefinition(heldNumber(object, *text), *text);
-    const auto title = line.titlePath.empty() ? std::nullopt : objects::fieldAt(ue, *g_host, object, line.titlePath);
+    const auto title = line.titlePath.empty() || xm::keyedTitle(line.titlePath) ? std::nullopt : objects::fieldAt(ue, *g_host, object, line.titlePath);
     if (!title)
         return line.lootPath.empty() ? 0 : lootDefinitionOf(ue, object, line);
     if (title->field.type == "NameProperty") {
@@ -864,6 +947,11 @@ bool passes(const xm::unreal::Reader& ue, std::uintptr_t object, const xm::Manif
     for (const xm::ManifestDetect::Condition& condition : line.conditions) {
         if (!states && condition.tag.empty() && condition.name.empty() && !condition.own)
             continue; // a state: whether used up, not what it is
+        if (condition.own && condition.path == xm::ManifestDetect::kTitle) {
+            if (pointTitle(ue, object, line, 0).empty())
+                return false; // the game has no such text
+            continue;
+        }
         if (const auto text = xm::numberedText(condition.path)) {
             if (!numberedOneOf(object, *text, condition.name))
                 return false;
@@ -951,7 +1039,7 @@ void passThings(const xm::unreal::Reader& ue, std::uintptr_t pawn)
         if (id.empty() || id.starts_with("Default__"))
             continue;
         const std::uintptr_t definition = definitionOf(ue, candidate.object, g_lines[*line]);
-        std::string title = definition ? titleOf(definition) : std::string{};
+        std::string title = pointTitle(ue, candidate.object, g_lines[*line], definition);
         if (title.empty() && lootIsMoney(ue, candidate.object, g_lines[*line]))
             title = g_lines[*line].lootMoneyName; // translated where it is shown
         found.push_back({std::move(id), *line, there->at, std::move(title), !passes(ue, candidate.object, g_lines[*line]), definition});
@@ -1011,6 +1099,10 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const std::vector<xm:
         return;
     g_sources = std::move(sources);
     g_lines = lines;
+    for (const xm::ManifestDetect& line : lines)
+        for (const std::string_view path : barPaths(line))
+            if (auto call = xm::libraryCall(path))
+                g_answered.insert_or_assign(std::string(path), std::move(*call));
     overlay::Source source;
     for (const xm::ManifestDetect& line : lines)
         source.marks.push_back(overlay::markOfLine(line, true));

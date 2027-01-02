@@ -88,6 +88,19 @@ float4 vs(uint id : SV_VertexID) : SV_Position
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 
+// One point of a picture made smaller: the mean of the square of its points that falls there, by how much each shows.
+cbuffer Shrink : register(b0) { uint side; };
+float4 shrink(float4 position : SV_Position) : SV_Target
+{
+    float4 sum = 0.0;
+    for (uint y = 0; y < side; ++y)
+        for (uint x = 0; x < side; ++x) {
+            float4 c = menu.Load(int3(uint2(position.xy) * side + uint2(x, y), 0));
+            sum += float4(c.rgb * c.a, c.a);
+        }
+    return float4(sum.a > 0.0 ? sum.rgb / sum.a : 0.0, sum.a / (side * side));
+}
+
 float3 toLinear(float3 c)
 {
     return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
@@ -150,6 +163,15 @@ struct Renderer {
     std::mutex copyLock;
     std::vector<void*> toCopy;
     std::unordered_map<void*, ComPtr<ID3D12Resource>> copies;
+    // D3D12: a tile's picture from a large game texture without smaller sizes of its own, made smaller once (shrinkPictures):
+    // waiting for it, then the texture and its descriptor; no texture: the copy itself is drawn.
+    std::vector<void*> toShrink;
+    struct Small {
+        ComPtr<ID3D12Resource> texture;
+        UINT64 handle = 0;
+    };
+    std::unordered_map<void*, Small> smalls;
+    ComPtr<ID3D12PipelineState> shrinkPso;
     std::vector<ID3D12Resource*> copySources; // a reference on each source, never released: the copy may still run
     std::atomic<bool> failed = false; // the menu off for the session; set from a resize's thread too
     ULONGLONG stalledSince = 0; // when the menu's GPU work stopped getting done; 0 while it does (see waitFor)
@@ -167,7 +189,7 @@ struct Renderer {
     // game's: the game may have its queue wait on a fence it signals only after Present (frame generation, frame
     // pacing), and an upload waited for there, inside Present, would never end: the game frozen.
     ComPtr<ID3D12CommandQueue> uploadQueue;
-    ComPtr<ID3D12DescriptorHeap> rtvHeap; // 0: menu texture, 1: game buffer
+    ComPtr<ID3D12DescriptorHeap> rtvHeap; // 0: menu texture, 1: game buffer, 2: a picture made smaller
     ComPtr<ID3D12DescriptorHeap> srvHeap;
     // The composite's own view of the menu's picture, in a heap of its own, made again whenever the picture is, the
     // menu opens, the title logo appears or the drawing resumes: a CryEngine game drawn over during its loading read
@@ -496,7 +518,7 @@ bool init(IDXGISwapChain3* swapChain)
         return false;
     g.uploadQueue->SetName(L"Pausewand uploads");
 
-    const D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    const D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     const D3D12_DESCRIPTOR_HEAP_DESC srvDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvCount,
                                              D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     if (!ok(g.device->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(&g.rtvHeap)), "RTV heap")
@@ -604,28 +626,24 @@ bool ensureCompositeHeap()
     return true;
 }
 
-bool ensurePipeline(DXGI_FORMAT format)
+// A whole-target drawing by one of the shaders above; `over`: over what is there, its alpha untouched. Null when refused.
+ComPtr<ID3D12PipelineState> makePipeline(ID3DBlob* shader, DXGI_FORMAT format, bool over)
 {
-    if (g.pso && g.psoFormat == format)
-        return true;
-    if (!waitIdle())
-        return false;
-    g.pso.Reset();
-
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
     desc.pRootSignature = g.rootSignature.Get();
     desc.VS = {g.vs->GetBufferPointer(), g.vs->GetBufferSize()};
-    desc.PS = {g.ps->GetBufferPointer(), g.ps->GetBufferSize()};
+    desc.PS = {shader->GetBufferPointer(), shader->GetBufferSize()};
     auto& blend = desc.BlendState.RenderTarget[0];
-    blend.BlendEnable = TRUE;
+    blend.BlendEnable = over;
     blend.SrcBlend = D3D12_BLEND_ONE;
     blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
     blend.BlendOp = D3D12_BLEND_OP_ADD;
     blend.SrcBlendAlpha = D3D12_BLEND_ONE;
     blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
     blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-    // The image alpha belongs to the game and to frame generation: leave it untouched.
-    blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+    blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    if (over) // the image alpha belongs to the game and to frame generation: left untouched
+        blend.RenderTargetWriteMask &= ~D3D12_COLOR_WRITE_ENABLE_ALPHA;
     desc.SampleMask = UINT_MAX;
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -634,10 +652,20 @@ bool ensurePipeline(DXGI_FORMAT format)
     desc.NumRenderTargets = 1;
     desc.RTVFormats[0] = format;
     desc.SampleDesc.Count = 1;
-    if (!ok(g.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&g.pso)), "composite pipeline"))
+    ComPtr<ID3D12PipelineState> made;
+    ok(g.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&made)), over ? "composite pipeline" : "pictures' pipeline");
+    return made;
+}
+
+bool ensurePipeline(DXGI_FORMAT format)
+{
+    if (g.pso && g.psoFormat == format)
+        return true;
+    if (!waitIdle())
         return false;
+    g.pso = makePipeline(g.ps.Get(), format, true);
     g.psoFormat = format;
-    return true;
+    return g.pso != nullptr;
 }
 
 // 0: SDR as is, 1: linear scRGB, 2: HDR10 (PQ).
@@ -893,11 +921,11 @@ Canvas& canvasOf(PwCanvas* canvas)
     return *reinterpret_cast<Canvas*>(canvas);
 }
 
-unsigned long long picture11(void* texture); // below, with the D3D11 path
-unsigned long long picture12(void* texture);
+unsigned long long picture11(void* texture, bool tile); // below, with the D3D11 path
+unsigned long long picture12(void* texture, bool tile);
 
 // What turns a game's texture into what ImGui draws, for the API the game draws with.
-std::function<unsigned long long(void*)> gamePictures()
+GamePictures gamePictures()
 {
     return g.device11 ? picture11 : picture12;
 }
@@ -911,7 +939,7 @@ void drawOverlays(float width, float height, float scale)
         overlays = g_overlays;
     }
     Canvas canvas{ImGui::GetBackgroundDrawList(), width, height, scale};
-    const std::function<unsigned long long(void*)> pictures = gamePictures(); // a minimap's tiles may be game textures
+    const GamePictures pictures = gamePictures(); // a minimap's tiles may be game textures
     usePictures(&pictures);
     for (const Overlay& overlay : overlays)
         overlay.draw(reinterpret_cast<PwCanvas*>(&canvas), overlay.user);
@@ -997,6 +1025,7 @@ std::optional<FrameUi> prepareFrame(HWND window)
 }
 
 void recordCopies(ID3D12GraphicsCommandList* list);
+void shrinkPictures(ID3D12GraphicsCommandList* list);
 
 // The game executable's product version, when it reads as one ("1.2.0", "1.0.4.2"): digits and dots, 24 characters
 // at most. Empty otherwise (one game's is "rpg-pc-104233-shipping-Patch2-all-CL-104233": a module gives a better one).
@@ -1232,6 +1261,16 @@ void noteDrawing(bool drawing)
     g.drewLastFrame = drawing;
 }
 
+// The whole of that target, width x height, drawn into from now on.
+void drawInto(ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE target, UINT width, UINT height)
+{
+    list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+    const D3D12_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+    const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
+}
+
 // Returns true if GPU work was submitted.
 bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND window, DXGI_COLOR_SPACE_TYPE colorSpace)
 {
@@ -1290,6 +1329,7 @@ bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND windo
         return false;
     ID3D12GraphicsCommandList* list = g.list.Get();
     recordCopies(list);
+    shrinkPictures(list);
 
     const auto toDraw = transition(g.offscreen.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     list->ResourceBarrier(1, &toDraw);
@@ -1309,11 +1349,7 @@ bool drawFrame(IDXGISwapChain3* swapChain, ID3D12CommandQueue* queue, HWND windo
     // An RTV is read at record time: the slot can be rewritten every frame.
     const auto gameView = rtv(1);
     g.device->CreateRenderTargetView(target.Get(), nullptr, gameView);
-    list->OMSetRenderTargets(1, &gameView, FALSE, nullptr);
-    const D3D12_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
-    const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
-    list->RSSetViewports(1, &viewport);
-    list->RSSetScissorRects(1, &scissor);
+    drawInto(list, gameView, width, height);
     ID3D12DescriptorHeap* compositeHeaps[] = {g.compositeHeap.Get()};
     list->SetDescriptorHeaps(1, compositeHeaps);
     list->SetGraphicsRootSignature(g.rootSignature.Get());
@@ -1617,32 +1653,120 @@ void recordCopies(ID3D12GraphicsCommandList* list)
     }
 }
 
-// What ImGui draws for a tile's picture in D3D12: a descriptor of the menu's copy of the texture, made once. 0 while
-// the copy is not made.
-unsigned long long picture12(void* texture)
+// A descriptor of a texture of the menu's own; 0 when none is left (a few are, for ImGui).
+UINT64 describePicture(ID3D12Resource* texture)
 {
-    if (const auto found = g.pictures12.find(texture); found != g.pictures12.end())
+    if (g.freeSrv.size() <= 8)
+        return 0;
+    const UINT index = g.freeSrv.back();
+    g.freeSrv.pop_back();
+    D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+    view.Format = viewFormat(texture->GetDesc().Format);
+    view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    view.Texture2D.MipLevels = static_cast<UINT>(-1);
+    g.device->CreateShaderResourceView(texture, &view, srvCpu(index));
+    return srvGpu(index).ptr;
+}
+
+// A picture made smaller: its format, its longest side at most, its sizes.
+constexpr DXGI_FORMAT kSmallFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr UINT kSmallLongest = 256; // a tile's side on a 4K screen is under 200 points
+constexpr UINT16 kSmallSizes = 3;   // 256, 128, 64: a tile on a small window is about 60
+
+// An empty texture for a picture of that size made `side` times smaller, to draw in; null when refused.
+ComPtr<ID3D12Resource> smallTexture(const D3D12_RESOURCE_DESC& whole, UINT side)
+{
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = std::max<UINT64>(whole.Width / side, 1);
+    desc.Height = std::max(whole.Height / side, 1u);
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = std::min(kSmallSizes, static_cast<UINT16>(std::bit_width(static_cast<UINT>(std::min<UINT64>(desc.Width, desc.Height)))));
+    desc.Format = kSmallFormat;
+    desc.SampleDesc.Count = 1;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
+    ComPtr<ID3D12Resource> made;
+    if (FAILED(g.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&made))))
+        return nullptr;
+    return made;
+}
+
+// The picture that descriptor shows drawn in each size of `smaller`, the first `side` times smaller, each next half the one before.
+void drawSmaller(ID3D12GraphicsCommandList* list, UINT64 picture, ID3D12Resource* smaller, UINT side)
+{
+    ID3D12DescriptorHeap* heaps[] = {g.srvHeap.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetGraphicsRootSignature(g.rootSignature.Get());
+    list->SetPipelineState(g.shrinkPso.Get());
+    list->SetGraphicsRootDescriptorTable(1, {picture});
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D12_RESOURCE_DESC desc = smaller->GetDesc();
+    for (UINT size = 0; size < desc.MipLevels; ++size) {
+        D3D12_RENDER_TARGET_VIEW_DESC view{};
+        view.Format = kSmallFormat;
+        view.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+        view.Texture2D.MipSlice = size;
+        const auto target = rtv(2); // read at record time: written again for each size
+        g.device->CreateRenderTargetView(smaller, &view, target);
+        drawInto(list, target, static_cast<UINT>(desc.Width) >> size, desc.Height >> size);
+        list->SetGraphicsRoot32BitConstant(0, side << size, 0);
+        list->DrawInstanced(3, 1, 0, 0);
+    }
+    const auto toRead = transition(smaller, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    list->ResourceBarrier(1, &toRead);
+}
+
+// The pictures of tiles asked for since the last frame (picture12), made smaller from the menu's copies, in several sizes:
+// drawn straight from a large texture that has one size only, a tile reads one point in ten, and a drawing in fine ink
+// comes out as scattered dots.
+void shrinkPictures(ID3D12GraphicsCommandList* list)
+{
+    std::vector<void*> pending;
+    pending.swap(g.toShrink);
+    if (!pending.empty() && !g.shrinkPso) {
+        ComPtr<ID3DBlob> shader;
+        if (compile("shrink", "ps_5_0", shader))
+            g.shrinkPso = makePipeline(shader.Get(), kSmallFormat, false);
+    }
+    for (void* texture : pending) {
+        Renderer::Small& reduced = g.smalls[texture]; // kept whatever comes: asked once
+        const D3D12_RESOURCE_DESC whole = g.copies.at(texture)->GetDesc();
+        const auto longest = static_cast<UINT>(std::max<UINT64>(whole.Width, whole.Height));
+        if (!g.shrinkPso || whole.MipLevels > 1 || longest <= kSmallLongest)
+            continue;
+        const UINT side = (longest + kSmallLongest - 1) / kSmallLongest;
+        reduced.texture = smallTexture(whole, side); // kept even without a descriptor: the GPU draws in it
+        if (!reduced.texture)
+            continue;
+        drawSmaller(list, g.pictures12.at(texture), reduced.texture.Get(), side);
+        reduced.handle = describePicture(reduced.texture.Get());
+    }
+}
+
+// What ImGui draws for a game's picture in D3D12: a descriptor of the menu's copy of the texture, made once; for a tile,
+// of the copy made smaller once it is. 0 while the copy is not made.
+unsigned long long picture12(void* texture, bool tile)
+{
+    if (const auto found = g.pictures12.find(texture); found != g.pictures12.end()) {
+        if (!tile)
+            return found->second;
+        if (const auto reduced = g.smalls.find(texture); reduced != g.smalls.end())
+            return reduced->second.handle ? reduced->second.handle : found->second;
+        if (std::ranges::find(g.toShrink, texture) == g.toShrink.end())
+            g.toShrink.push_back(texture);
         return found->second;
+    }
     const auto copy = g.copies.find(texture);
     if (copy == g.copies.end())
         return 0;
-    UINT64 handle = 0;
-    const D3D12_RESOURCE_DESC desc = copy->second->GetDesc();
-    const DXGI_FORMAT format = desc.Format;
-    if (g.freeSrv.size() > 8) { // a few left for ImGui
-        const UINT index = g.freeSrv.back();
-        g.freeSrv.pop_back();
-        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
-        view.Format = viewFormat(desc.Format);
-        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        view.Texture2D.MipLevels = static_cast<UINT>(-1);
-        g.device->CreateShaderResourceView(copy->second.Get(), &view, srvCpu(index));
-        handle = srvGpu(index).ptr;
-    }
+    const UINT64 handle = describePicture(copy->second.Get());
     static bool logged = false;
-    if (!logged && handle)
-        log("first tile picture shown, format {}", static_cast<int>(format));
+    if (!logged && handle) {
+        const D3D12_RESOURCE_DESC desc = copy->second->GetDesc();
+        log("first tile picture shown, format {}, {}x{}, {} size(s)", static_cast<int>(desc.Format), desc.Width, desc.Height, desc.MipLevels);
+    }
     logged |= handle != 0;
     // A refusal is not kept: the module follows the texture again when the engine moves it.
     if (handle)
@@ -1675,7 +1799,8 @@ ID3D11ShaderResourceView* makeView11(void* texture, DXGI_FORMAT* format)
 }
 
 // What ImGui draws for a tile's picture: the view of the game's texture, made once.
-unsigned long long picture11(void* texture)
+// shortcut: a tile's picture is not made smaller here (picture12 does): add it if a D3D11 game's tiles look dotted.
+unsigned long long picture11(void* texture, bool)
 {
     if (const auto found = g.pictures11.find(texture); found != g.pictures11.end())
         return reinterpret_cast<unsigned long long>(found->second);

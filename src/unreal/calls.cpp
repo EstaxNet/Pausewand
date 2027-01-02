@@ -6,6 +6,7 @@
 #include "core/detour.hpp"
 #include "core/own_memory.hpp"
 #include "core/read_number.hpp"
+#include "core/replaced.hpp"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -786,20 +787,24 @@ std::optional<std::pair<std::int32_t, std::int32_t>> keyedTextParts(const xm::un
 
 std::optional<std::vector<std::uint8_t>> findKeyedText(const xm::unreal::Reader& ue, const xm::unreal::Read& read, std::uintptr_t library,
                                                        std::uintptr_t find, std::int32_t outAt, const std::string& space,
-                                                       const std::string& key)
+                                                       const std::string& key, bool* unasked)
 {
     // shortcut: keys passed as ASCII text arguments; a key in another script is not read (none seen in a game yet).
     const auto ascii = [](const std::string& s) { return std::ranges::all_of(s, [](char c) { return c > 0x20 && c < 0x7F; }); };
     if (!library || !find || outAt < 0 || key.empty() || !ascii(space) || !ascii(key))
         return std::nullopt;
     std::vector<std::uint8_t> params;
-    if (!fillParams(ue, read, find, {"text:" + space, "text:" + key}, params).empty() || !call(library, find, params.data()).empty())
+    if (!fillParams(ue, read, find, {"text:" + space, "text:" + key}, params).empty())
         return std::nullopt;
+    if (const std::string failed = call(library, find, params.data()); !failed.empty()) {
+        if (unasked)
+            *unasked = notTaken(failed);
+        return std::nullopt;
+    }
     // Only a text found: a key the game lacks leaves OutText without text data, which Conv_TextToString reads at 0.
-    bool found = false;
-    for (const auto& p : ue.fields(find))
-        if ((p.flags & xm::unreal::kReturnParm) && p.offset >= 0 && static_cast<std::size_t>(p.offset) < params.size())
-            found = params[static_cast<std::size_t>(p.offset)] != 0;
+    const auto answer = ue.returnField(find);
+    const bool found = answer && answer->offset >= 0 && static_cast<std::size_t>(answer->offset) < params.size() &&
+                       params[static_cast<std::size_t>(answer->offset)] != 0;
     std::uintptr_t textData = 0;
     if (static_cast<std::size_t>(outAt) + 8 <= params.size())
         std::memcpy(&textData, params.data() + outAt, 8);
@@ -874,13 +879,10 @@ std::string fillParams(const xm::unreal::Reader& ue, const xm::unreal::Read& rea
                 for (std::size_t i = 0; i < hex.size() / 2; ++i)
                     at[i] = static_cast<std::uint8_t>(whole<unsigned>(std::string_view(hex).substr(2 * i, 2), 16));
             } else if (arg.starts_with("text:") && p.type == "StrProperty") {
-                std::u16string text;
-                for (const char c : std::string_view(arg).substr(5)) {
-                    if (static_cast<unsigned char>(c) > 0x7F)
-                        return std::format("error: parameter {}: text: takes ASCII only", p.name);
-                    text += static_cast<char16_t>(c);
-                }
-                texts.emplace_back(p.offset, text + u'\0');
+                const std::string text = xm::replaced(arg.substr(5), "%20", " "); // a word of a manifest holds no space
+                if (std::ranges::any_of(text, [](char c) { return static_cast<unsigned char>(c) > 0x7F; }))
+                    return std::format("error: parameter {}: text: takes ASCII only", p.name);
+                texts.emplace_back(p.offset, std::u16string(text.begin(), text.end()) + u'\0');
             } else if (arg.starts_with("name:") && p.type == "NameProperty") {
                 // An FName the engine knows already: a property's or a row's name. The engine keeps a trailing _<n>
                 // (no leading 0) apart, as the number n + 1 after the index: "Target_1" is "Target", 2.
@@ -1049,12 +1051,10 @@ std::vector<std::uintptr_t> loadedSoft(const xm::unreal::Reader& ue, const xm::u
     std::vector<std::uintptr_t> objects(softs.size(), 0);
     const std::uintptr_t resolve =
         library ? ue.findFunction(ue.classOf(library), isClass ? "Conv_SoftClassReferenceToClass" : "Conv_SoftObjectReferenceToObject") : 0;
-    std::int32_t returnAt = -1;
-    for (const auto& p : resolve ? ue.fields(resolve) : std::vector<xm::unreal::Field>{})
-        if (p.flags & xm::unreal::kReturnParm && p.size == 8)
-            returnAt = p.offset;
-    if (returnAt < 0)
+    const auto answer = ue.returnField(resolve);
+    if (!answer || answer->size != 8)
         return objects;
+    const std::int32_t returnAt = answer->offset;
     std::vector<std::vector<std::string>> asked;
     for (const void* soft : softs)
         asked.push_back({std::format("copy:{:X}", reinterpret_cast<std::uintptr_t>(soft))});

@@ -4,10 +4,12 @@
 // Super damage: every 100 ms, on the holder's thread, each character other than the player that lost health is killed, by
 // the rule in unreal/enemies.hpp. What it applies to comes from the manifest's enemies line: where the characters keep
 // their health (a GAS attribute, a float, a map's entry), who is an enemy (the hostiles line, or a list of names each
-// keeps), and how one is killed (its health set to 0, or a game function, a mortal hit).
+// keeps), and how one is killed (its health set to 0, or a game function, a mortal hit). A game that keeps no health in
+// reflection has a library of its own say it, and kill (library.hpp).
 
 #include "enemies.hpp"
 
+#include "library.hpp"
 #include "objects.hpp"
 #include "one_request.hpp"
 
@@ -40,6 +42,7 @@ namespace {
 using xm::modules::g_host;
 using xm::modules::say;
 xm::ManifestEnemies g_line;
+std::optional<xm::ManifestCall> g_healthCall; // the line's health, when a library's function answers it
 std::optional<xm::ManifestHostiles> g_hostiles;
 Calls g_calls;
 bool g_superDamage = false;
@@ -80,12 +83,13 @@ float readNumber(std::uintptr_t address)
 }
 
 // Where a set keeps its health: a GAS attribute (its current value at kAttributeCurrentValue), or a float (a field, a
-// map's entry).
+// map's entry); or what a library answered just before.
 struct Health {
     std::uintptr_t at = 0;
     bool attribute = false;
+    std::optional<float> answered;
 
-    float value() const { return readNumber(at + (attribute ? xm::unreal::kAttributeCurrentValue : 0)); }
+    float value() const { return answered ? *answered : readNumber(at + (attribute ? xm::unreal::kAttributeCurrentValue : 0)); }
     // An attribute's current value, and its base with it: the game recomputes the current one from the base.
     void zero() const
     {
@@ -96,13 +100,32 @@ struct Health {
     }
 };
 
+// Each set's health, none where it has not got any; the ones a library answers asked together.
+std::vector<std::optional<Health>> healthsOf(const xm::unreal::Reader& ue, const std::vector<std::uintptr_t>& sets)
+{
+    std::vector<std::optional<Health>> healths(sets.size());
+    if (g_healthCall) {
+        std::vector<library::Question> questions;
+        for (const std::uintptr_t set : sets)
+            questions.push_back({&*g_healthCall, set});
+        const auto answers = library::numbers(ue, g_calls, g_state.pawn, questions);
+        for (std::size_t i = 0; i < answers.size(); ++i)
+            if (answers[i])
+                healths[i] = Health{.answered = answers[i]};
+        return healths;
+    }
+    for (std::size_t i = 0; i < sets.size(); ++i) {
+        const auto at = ue.itemOf(sets[i]) ? objects::fieldAt(ue, *g_host, sets[i], g_line.health) : std::nullopt; // freed since it was listed
+        // A float, or an attribute (its current value a float): another kind would be read and zeroed wrongly.
+        if (at && (at->field.type == "StructProperty" || at->field.type == "FloatProperty"))
+            healths[i] = Health{at->address, at->field.type == "StructProperty", {}};
+    }
+    return healths;
+}
+
 std::optional<Health> healthOf(const xm::unreal::Reader& ue, std::uintptr_t set)
 {
-    const auto at = objects::fieldAt(ue, *g_host, set, g_line.health);
-    // A float, or an attribute (its current value a float): another kind would be read and zeroed wrongly.
-    if (!at || (at->field.type != "StructProperty" && at->field.type != "FloatProperty"))
-        return std::nullopt;
-    return Health{at->address, at->field.type == "StructProperty"};
+    return healthsOf(ue, {set}).front();
 }
 
 // The character a health object belongs to: its owner (an attribute set, a stats component), or the object itself when
@@ -118,16 +141,19 @@ std::uintptr_t characterOf(const xm::unreal::Reader& ue, std::uintptr_t set)
 // could be done.
 bool die(const xm::unreal::Reader& ue, std::uintptr_t set, const Health& health, std::uintptr_t pawn)
 {
-    if (g_line.killFunction.empty()) {
+    if (g_line.kill.empty()) {
         health.zero();
         return true;
     }
     const std::uintptr_t character = characterOf(ue, set);
-    const std::uintptr_t function = character ? calls::findFunction(ue, ue.classOf(character), g_line.killFunction) : 0;
+    const xm::ManifestCall& first = g_line.kill.front();
+    if (!first.objectClass.empty())
+        return library::run(ue, g_calls, pawn, g_line.kill, character);
+    const std::uintptr_t function = character ? calls::findFunction(ue, ue.classOf(character), first.function) : 0;
     if (!function)
         return false;
     std::vector<std::string> args;
-    for (const std::string& word : g_line.killArgs)
+    for (const std::string& word : first.args)
         args.push_back(g_calls.argument(ue, word, pawn));
     std::vector<std::uint8_t> params;
     return objects::callFilled(ue, *g_host, character, function, args, params).empty();
@@ -197,15 +223,12 @@ bool askedHostile(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::uintpt
         if (!failed.empty() && !known.contains(character))
             say(std::format("hostiles: {} not asked: {}", ue.nameOf(character), failed));
         if (failed.empty())
-            for (const auto& field : ue.fields(function))
-                if ((field.flags & xm::unreal::kReturnParm) && field.offset >= 0 && field.size > 0 && field.size <= 8 &&
-                    static_cast<std::size_t>(field.offset + field.size) <= params.size()) {
-                    std::int64_t value = 0;
-                    std::memcpy(&value, params.data() + field.offset, static_cast<std::size_t>(field.size));
-                    std::int64_t wanted = 0;
-                    std::from_chars(g_hostiles->equals.data(), g_hostiles->equals.data() + g_hostiles->equals.size(), wanted);
-                    hostile = value == wanted;
-                }
+            if (const auto answer = objects::returned(ue, function, params); !answer.empty() && answer.size() <= sizeof(std::int64_t)) {
+                std::int64_t value = 0, wanted = 0;
+                std::memcpy(&value, answer.data(), answer.size());
+                std::from_chars(g_hostiles->equals.data(), g_hostiles->equals.data() + g_hostiles->equals.size(), wanted);
+                hostile = value == wanted;
+            }
     }
     if (!known.contains(character)) // once per character: what the game answered, to check a hostiles line
         say(std::format("hostiles: {} {} ({})", ue.nameOf(character), hostile ? "enemy" : "not an enemy",
@@ -289,10 +312,11 @@ void look(const xm::unreal::Reader& ue, std::uintptr_t pawn, bool whole = false,
     listSets(ue, pawn, whole, now);
     if (!hits)
         return;
-    for (const std::uintptr_t set : s.sets) {
-        if (!ue.itemOf(set)) // freed since the walk
-            continue;
-        const auto health = healthOf(ue, set);
+    std::erase_if(s.sets, [&ue](std::uintptr_t set) { return !ue.itemOf(set); }); // freed since the walk
+    const auto healths = healthsOf(ue, s.sets);
+    for (std::size_t i = 0; i < s.sets.size(); ++i) {
+        const std::uintptr_t set = s.sets[i];
+        const auto& health = healths[i];
         if (!health)
             continue;
         const float current = health->value();
@@ -391,6 +415,14 @@ bool kill(const xm::unreal::Reader& ue, std::uintptr_t character, std::uintptr_t
     return found && die(ue, found->first, found->second, pawn);
 }
 
+bool knows(const xm::unreal::Reader& ue, std::uintptr_t pawn)
+{
+    if (!g_healthCall)
+        return true;
+    const auto health = healthOf(ue, pawn);
+    return health && health->value() > 0;
+}
+
 std::optional<bool> dead(const xm::unreal::Reader& ue, std::uintptr_t character)
 {
     const auto found = healthOfCharacter(ue, character);
@@ -415,6 +447,7 @@ void start(const PwHost* host, xm::unreal::Holder& holder, const xm::ManifestEne
            Calls calls, PwPage* page)
 {
     g_line = line;
+    g_healthCall = xm::libraryCall(line.health);
     g_hostiles = std::move(hostiles);
     g_calls = std::move(calls);
     static xm::unreal::Holder* s_holder = &holder;

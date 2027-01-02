@@ -9,6 +9,37 @@ date; until then, everything is under "Unreleased".
 
 ## [Unreleased]
 
+### Added
+
+- Unreal kit: a game whose health no field holds: a function of its own library can tell it, and kill (`enemies`, and a
+  `mark` line's `bar` and `posture`: `Class>Function({this},<word>...)`), all the characters near asked at once.
+- Unreal kit: an `each` line's condition asked of another class can be one word (`if=`, `unless=`); `text:` takes `%20` for a space, and `{id}` and `{count}` within it.
+- Unreal kit: a choice of factors through a function of the game that adds (`each` with `{add*<unit>}`): what the menu adds
+  is taken back exactly, and nothing builds up in saves.
+- Unreal kit: a game without tables of creatures or items names them by localization key and gives their pictures by path,
+  `{}` standing for the line's own (`summoner table -`, `pictures=` of a listed catalog); a catalog the game cannot count
+  has the page to add items only.
+- Unreal kit: a `mark` line's points can be named by a localization key with their own number in it (`title <path>@<namespace>:<key>`).
+- Unreal kit: a game with a map for each of its levels (`worldmap` with `world=`) and for each depth of a place (`heights=`),
+  its maps and its numbered travel points named by localization key, and its own travel to a number (`map travel
+  <class>.<function>`), to another level too.
+- Unreal kit: Fly and the free camera follow the keys of a game that has one action per axis of movement.
+- Unreal kit: a `mark` line can take only what the game has a name for (`own title`): a boss among its enemies.
+- Unreal kit: a map can be that of several levels (`world=` with commas).
+
+### Changed
+
+- The log never holds a Steam account number: some games put the player's in the names of what they make.
+- Unreal kit: where a function of the game tells the characters' health, the options that call its functions on the player's
+  character wait until it tells theirs: called while a level loads, one could end the game.
+- A manifest with two `worldmap` lines of one label is refused: what was seen on a map is kept by its label.
+
+### Fixed
+
+- Fly and the free camera, in a game that has no crouch key: with the jump key moved to Q, going up did nothing, Q being
+  also the key down. Ctrl goes down then; and Space goes up where there is no jump and E moves the character.
+- A page of pictures far larger than their tiles drew them as scattered dots: they are made smaller first.
+
 ## [0.11.5] - 2027-01-02
 
 ### Added

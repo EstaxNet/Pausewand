@@ -35,6 +35,10 @@ bool kill(const xm::unreal::Reader& ue, std::uintptr_t character, std::uintptr_t
 // Whether a character's health (as kill() finds it) is at 0 or below: dead, its body still there. None when unknown.
 std::optional<bool> dead(const xm::unreal::Reader& ue, std::uintptr_t character);
 
+// Whether the game has set the player's character up, where a function of its own tells characters' health: no health told
+// of it yet, its other functions may fail on it, and take the game down. Always true elsewhere. The holder's thread.
+bool knows(const xm::unreal::Reader& ue, std::uintptr_t pawn);
+
 // Whether a character is one the game lists as the player's enemies now (the hostiles line's function, called once
 // here): a test for the characters of this moment. Always false without a hostiles line; empty when the game's list
 // could not be asked. The holder's thread.

@@ -11,11 +11,13 @@
 #include "core/bytes.hpp"
 #include "core/i18n.hpp"
 #include "core/lower_case.hpp"
+#include "core/replaced.hpp"
 #include "../common/module.hpp"
 #include "../common/grid_refresh.hpp"
 #include "../common/page_rows.hpp"
 #include "objects.hpp"
 #include "unreal/calls.hpp"
+#include "unreal/inventory.hpp"
 
 #include <pausewand.h>
 #include <windows.h>
@@ -480,10 +482,10 @@ std::string summonOne(const xm::unreal::Reader& ue, std::uintptr_t pawn, std::si
     std::vector<std::uint8_t> params;
     if (const std::string failed = objects::callFilled(ue, *g_host, object, function, args, params); !failed.empty())
         return step.function + ": " + failed;
-    for (const auto& p : ue.fields(function)) { // an object it gives back is the next steps' {made}
+    if (ue.returnField(function, "ObjectProperty")) { // an object it gives back is the next steps' {made}
+        const auto answer = objects::returned(ue, function, params);
         std::uintptr_t given = 0;
-        if (p.flags & xm::unreal::kReturnParm && p.type == "ObjectProperty" && p.offset >= 0 && static_cast<std::size_t>(p.offset) + 8 <= params.size())
-            std::memcpy(&given, params.data() + p.offset, 8);
+        std::memcpy(&given, answer.data(), std::min(answer.size(), sizeof given));
         if (given)
             made = given;
     }
@@ -574,6 +576,16 @@ std::uintptr_t loadTable(const xm::unreal::Reader& ue)
     return loaded;
 }
 
+// The names read, for the page; the pictures whose reference is in g_looks are to load.
+void takeTable(std::vector<std::string> names)
+{
+    const std::lock_guard guard(g_tileLock);
+    g_names = std::move(names);
+    g_pictureLeft.resize(g_looks.size());
+    for (std::size_t line = 0; line < g_looks.size(); ++line)
+        g_pictureLeft[line] = !g_looks[line].soft.empty();
+}
+
 // The summontable read once: each line's name (when it has no title of its own) and its picture's soft reference, copied
 // (the table is freed by the game's collector). False if the table cannot be loaded yet.
 bool readTable(const xm::unreal::Reader& ue)
@@ -622,11 +634,44 @@ bool readTable(const xm::unreal::Reader& ue)
     }
     say(std::format("summon: {} rows in {}, {} lines found in them", rows.size(), table.path,
                                     std::ranges::count_if(g_lines, [&rows](const xm::ManifestSummon& line) { return rows.contains(xm::lowered(line.row)); })));
-    const std::lock_guard guard(g_tileLock);
-    g_names = std::move(names);
-    g_pictureLeft.resize(g_looks.size());
-    for (std::size_t line = 0; line < g_looks.size(); ++line)
-        g_pictureLeft[line] = !g_looks[line].soft.empty();
+    takeTable(std::move(names));
+    return true;
+}
+
+// A game without a table of creatures: each line's name is the text of a localization key and its picture a texture by its
+// path, both with the line's row in place of {}. False while the engine cannot be asked yet.
+bool readPatterns(const xm::unreal::Reader& ue)
+{
+    if (!calls::worldSettled(ue))
+        return false;
+    const auto& table = *g_pictures.table;
+    const xm::TextKey text = xm::textKey(table.name).value_or(xm::TextKey{}); // one, by the manifest's check
+    std::vector<std::string> names(g_lines.size()), paths;
+    std::vector<std::size_t> pictured;
+    for (std::size_t line = 0; line < g_lines.size(); ++line) {
+        const xm::ManifestSummon& summon = g_lines[line];
+        if (summon.row.empty())
+            continue;
+        if (summon.title.empty()) {
+            auto name = objects::keyedText(ue, *g_host, text.space, text.keyOf(summon.row));
+            if (!name)
+                return false; // the game paused or loading: all read again later
+            names[line] = std::move(*name);
+        }
+        if (summon.picture == xm::ManifestSummon::kNoPicture)
+            continue;
+        paths.push_back(xm::unreal::assetPath(xm::replaced(table.picture, "{}", summon.picture.empty() ? summon.row : summon.picture)));
+        pictured.push_back(line);
+    }
+    g_looks.resize(g_lines.size()); // read: not again
+    if (!g_pictures.iconPath.empty()) {
+        std::vector<std::vector<std::uint8_t>> softs = objects::softReferences(ue, *g_host, paths, false);
+        for (std::size_t n = 0; n < std::min(softs.size(), pictured.size()); ++n)
+            g_looks[pictured[n]].soft = std::move(softs[n]);
+    }
+    say(std::format("summon: {} names by key, of {} lines with a row", std::ranges::count_if(names, [](const std::string& name) { return !name.empty(); }),
+                    pictured.size()));
+    takeTable(std::move(names));
     return true;
 }
 
@@ -711,7 +756,7 @@ bool wantsLook()
 // that.
 void lookUp(const xm::unreal::Reader& ue)
 {
-    if ((g_looks.empty() && !readTable(ue)) || !pageOpen() || !calls::worldSettled(ue))
+    if ((g_looks.empty() && !(g_pictures.table->byPattern() ? readPatterns(ue) : readTable(ue))) || !pageOpen() || !calls::worldSettled(ue))
         return;
     std::vector<std::size_t> order; // the lines whose picture is still to come
     {

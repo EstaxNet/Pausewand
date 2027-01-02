@@ -7,6 +7,7 @@
 #include "core/i18n.hpp"
 #include "core/manifest_syntax.hpp"
 #include "core/menu.hpp"
+#include "core/replaced.hpp"
 #include "core/utf16_text.hpp"
 #include "unreal/reader.hpp"
 #include "unreal/calls.hpp"
@@ -288,8 +289,8 @@ std::string Inventory::call(Reader& ue, std::uintptr_t object, const ManifestCal
                        : arg == "{tag}"        ? "copy:" + hex(slots.tagAddress)
                        : arg == "{handle}"     ? "hex:" + slots.handle
                        : arg == "-{count}"     ? std::to_string(-slots.count)
-                       : arg == "text:{id}"    ? "text:" + slots.id
-                                               : arg);
+                       : arg.starts_with("text:") ? xm::replaced(xm::replaced(arg, "{id}", slots.id), "{count}", std::to_string(slots.count))
+                                                  : arg);
     }
     std::vector<std::uint8_t> params;
     if (std::string failed = calls::fillParams(ue, access_.read, function, args, params); !failed.empty())
@@ -297,9 +298,8 @@ std::string Inventory::call(Reader& ue, std::uintptr_t object, const ManifestCal
     if (std::string failed = calls::call(object, function, params.data()); !failed.empty())
         return failed;
     if (returned)
-        for (const auto& p : ue.fields(function))
-            if (p.flags & kReturnParm)
-                returned->assign(params.data() + p.offset, params.data() + p.offset + p.size);
+        if (const auto p = ue.returnField(function))
+            returned->assign(params.data() + p->offset, params.data() + p->offset + p->size);
     return {};
 }
 
@@ -351,10 +351,8 @@ void Inventory::buildCatalog(Reader& ue)
     const std::uintptr_t toString = textLibrary ? ue.findFunction(ue.classOf(textLibrary), "Conv_TextToString") : 0;
     textLibrary_ = textLibrary;
     toString_ = toString;
-    textReturn_ = -1;
-    for (const auto& p : toString ? ue.fields(toString) : std::vector<Field>{})
-        if (p.flags & kReturnParm)
-            textReturn_ = p.offset;
+    const auto text = ue.returnField(toString);
+    textReturn_ = text ? text->offset : -1;
     if (manifest_.listed()) {
         buildListed(ue);
         return;
@@ -1046,7 +1044,8 @@ void Inventory::readCarried(Reader& ue)
         return;
     }
     if (manifest_.listed()) {
-        readListed(ue, inventory);
+        if (manifest_.counts())
+            readListed(ue, inventory);
         return;
     }
     if (manifest_.names()) {

@@ -6,6 +6,7 @@
 // What the Overlay page (common/overlay) shows in an Unreal game: the objects the manifest's detect lines name around the
 // player, the camera, the game's own cursor and the map's marker, read here; shown, hidden and heard there.
 
+#include "objects.hpp"
 #include "unreal/manifest.hpp"
 #include "unreal/holder.hpp"
 #include "unreal/inventory.hpp"
@@ -30,6 +31,8 @@ using Missing = std::function<std::optional<std::unordered_set<std::uintptr_t>>(
 using Hostile = std::function<std::function<bool(std::uintptr_t character)>(const xm::unreal::Reader&, std::uintptr_t pawn, double rangeCm)>;
 
 struct Sources {
+    // How a command's class and words are read (a bar that is a library's function).
+    objects::Calls calls;
     // The inventory's catalog (item titles), empty until it is read.
     std::function<std::vector<xm::unreal::CatalogItem>()> catalog;
     // A test of the characters the game lists as the player's enemies now (for "hostile" lines), made once per look;

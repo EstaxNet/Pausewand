@@ -3,6 +3,8 @@
 
 #include "host/log.hpp"
 
+#include "core/report.hpp"
+
 #include <windows.h>
 
 #include <atomic>
@@ -170,7 +172,7 @@ void logLine(std::string_view text)
     if (g_file == INVALID_HANDLE_VALUE)
         return;
     char start[kStampSize];
-    const std::string line = std::format("{}{}\r\n", std::string_view(start, stamp(start, sizeof start)), text);
+    const std::string line = std::format("{}{}\r\n", std::string_view(start, stamp(start, sizeof start)), report::withoutAccounts(std::string(text)));
     DWORD written = 0;
     WriteFile(g_file, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
 }

@@ -73,12 +73,15 @@
 // {count}, {item} (the item object), {definition}, {handle}, {owner}, {row} (a copy
 // of the catalog row, its quantity set to {count}), {entry} (the carried row), {field:Name} (an object field of the owner).
 
+#include "core/lower_case.hpp"
 #include "core/manifest_syntax.hpp"
+#include "core/replaced.hpp"
 #include "memory/manifest.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -153,19 +156,33 @@ struct ManifestEffect {
     std::string switchText() const { return whole ? label : "Infinite " + label; }
 };
 
+// A game function and its arguments, as words.
+struct ManifestCall {
+    std::string objectClass; // create, handle, locked, gold
+    std::string function;
+    std::vector<std::string> args;
+};
+
+// "Class>Function(<word>,<word>...)": a call written in one word, {this} the object it is about, for what a game tells of
+// its characters through a function library only (their health). In a number's place (a mark's bar, the enemies line's
+// health) it is what the function answers. None when the text is no such call.
+//     GameplayLibrary>GetStat({this},7)
+std::optional<ManifestCall> libraryCall(std::string_view text);
+
 // Where characters other than the player keep their health: the object each one has (an attribute set, a stats
 // component; the character is its Outer), and a path to its health from it (a GAS attribute, a float, a map's entry:
 // "Stats[1]"). For super damage: one that loses health is killed. Optional: "tagged <path> <name>", who is an enemy when
 // the game gives no list (a hostiles line): an array of names a path from that object leads to holds the name; and
 // "kill <function> <arguments>", the character's function that makes it die (a hit the game takes as mortal), when
-// its health at 0 is not enough; {pawn} names the player. kill comes last: its arguments run to the line's end.
+// its health at 0 is not enough; {pawn} names the player. kill comes last: its arguments run to the line's end. Its
+// functions may be a library's instead (libraryCall), one or several, called in their order.
 //     enemies NpcStats_C Stats[1] tagged FoeTags Player kill TakeHit - 100000 {pawn}
+//     enemies Creature GameplayLibrary>GetStat({this},7) kill GameplayLibrary>SetStat({this},7,0) GameplayLibrary>Die({this})
 struct ManifestEnemies {
     std::string setClass;
     std::string health;
     std::string tagPath, tag;           // empty: none
-    std::string killFunction;           // empty: health set to 0
-    std::vector<std::string> killArgs;
+    std::vector<ManifestCall> kill;     // empty: health set to 0; a call without a class is the character's own function
     // only: the characters and their health read (the Overlay page's bars and enemies, summons removed), without the
     // Super damage switch and the Kill nearby enemies button (a game whose fights a death the menu forces leaves stuck).
     bool listOnly = false;
@@ -245,7 +262,10 @@ struct ManifestWorldMap {
     // (an FTransform or an FVector), and each row shown, by name, with its label (translated when shown).
     // `placesNames`: a row's text field naming it in the game's language (an FText or a localization key), for the rows
     // no map place line names.
+    // Or "<namespace>:<key with {}>" (no field): the places are its own (spots), each labelled by a number, its name the
+    // text of that key with the number in it.
     std::string placesTable, placesField, placesNames;
+    bool placesNumbered() const { return placesTable.contains("{}"); }
     std::vector<std::pair<std::string, std::string>> places;
     // Places of its own (map place "<label>" at=x,y,z lines, no table): a world location each, gone to by moving the
     // character there. For a game keeping its places out of DataTables. With type=, a pin of that map pin line's kind
@@ -262,15 +282,27 @@ struct ManifestWorldMap {
     static constexpr char kSpotType = '/', kSpotId = '#';
     // How a place is gone to (map travel line, after map places): the game's own travel, an actor of this class spawned
     // with this string field set to the row's name; empty: the character moved there at once.
-    std::string travelClass, travelField;
+    // Numbered places: an object of this class made, its field set to the place's number, then `travelFunction` called on it
+    // with a structure whose World and Owner are the level and the character.
+    std::string travelClass, travelField, travelFunction;
     // Where the character is, asked of the game (map project line, after it) rather than by the axes and scale: an
     // object of this class (a live one: a subsystem), its function taking a world location and the map's id (an FName;
     // several, comma-separated, for maps sharing the picture: the first that has the place) and giving the place on the
     // picture in fractions from its top left (0, 0 outside that map). For a map drawn out of true, its anchors only the
     // game knows.
     std::string projectClass, projectFunction, projectMap;
+    // The level it is the map of (world=<its world's name>, several with commas: a level's variants), for a game whose
+    // levels share their coordinates: the character and what is around are on it only there. "": any.
+    std::string world;
+    // In any case: the engine spells a name as it first met it.
+    bool ofWorld(std::string_view name) const { return !name.empty() && ("," + lowered(world) + ",").contains("," + lowered(name) + ","); }
+    // The heights it is the map of (heights=<lowest>,<highest>), for a game drawing several maps of one place, one above the
+    // other, each to look at: what is at another height is on another map.
+    double lowest = -std::numeric_limits<double>::infinity(), highest = std::numeric_limits<double>::infinity();
+    bool atHeight(double height) const { return height >= lowest && height < highest; }
     // The layer's name as the game gives it (map label line, after it): a DataTable row's text field (an FText or a
-    // localization key), read in the game's language; the label until then.
+    // localization key), read in the game's language; the label until then. Or labelTable is "<namespace>:<key>", no row; its {} the
+    // number the label begins with ("12.3": 12).
     std::string labelTable, labelRow, labelField;
     // The region each place lies in (map regions line, after it): an object of this class (a live one), its function
     // taking a world location and giving a region's number, the row of that number (in its order, 0 none) of a
@@ -352,13 +384,6 @@ struct ManifestMarker {
     std::vector<std::string> isSetArgs;
 };
 
-// A game function and its arguments, as words.
-struct ManifestCall {
-    std::string objectClass; // create, handle, locked, gold
-    std::string function;
-    std::vector<std::string> args;
-};
-
 // A number shown with an item's description: its label ("Weight") and the definition's field, or two for a range
 // ("Base damage": min and max). A field the item's class lacks is left out. In a listed catalog, whose items have no
 // definition to read: each item's number, by its id (detail Weight Bread=0.2,Medkit=0.1; one label's lines add up).
@@ -422,7 +447,8 @@ struct ManifestInventory {
     std::vector<std::int32_t> iconPath;
     // Listed model: the game keeps its items out of reflection (a database), so the manifest lists their ids, by kind.
     // catalogClass is the row structure of the table of pictures; `titled`, the static function giving the text of a key
-    // (an item's id; the id and describeSuffix: its description); `counted`, the function giving how many are carried.
+    // (an item's id; the id and describeSuffix: its description); `counted`, the function giving how many are carried
+    // (none, a game that tells it nowhere: its items are only added, no page of the carried ones).
     std::vector<ManifestKind> kinds;
     ManifestCall titled, counted;
     std::string describeSuffix; // "" without descriptions; with `{}`, a key the item's id is put in, as titleKey's
@@ -438,6 +464,7 @@ struct ManifestInventory {
     bool rows() const { return !slots.empty(); }
     bool names() const { return !carriedClass.empty(); }
     bool listed() const { return !titled.function.empty() || !titleKey.empty(); }
+    bool counts() const { return !listed() || !counted.function.empty(); } // what is carried can be told
     // Whether the game can take an item back: this catalog, or one of its sections, has a remove line.
     bool takesBack() const
     {
@@ -491,6 +518,22 @@ struct NumberedText {
     std::int32_t table = 0, stride = 0;
 };
 std::optional<NumberedText> numberedText(std::string_view word);
+
+// A localization key as a line names it, "<namespace>:<key>"; nullopt when not so written.
+struct TextKey {
+    std::string space, key;
+    bool numbered() const { return key.contains("{}"); } // its {} a number's place
+    std::string keyOf(std::string_view number) const { return replaced(key, "{}", number); }
+};
+std::optional<TextKey> textKey(std::string_view word);
+
+// A mark line's title by a localization key, "Config.PlaceId@ST_Game:place_{}_name": the text of that key in that namespace,
+// {} standing for the whole number at that path of fields (a place's id). nullopt when not so written.
+struct KeyedTitle {
+    std::string path;
+    TextKey text;
+};
+std::optional<KeyedTitle> keyedTitle(std::string_view word);
 
 // What an each line with loot= takes: the Auto loot page's rows in place of a switch. The object is an item, its line's call
 // made when the player's choices let it through; or it is a bag, and the native call is made for each item let through,
@@ -618,6 +661,11 @@ struct ManifestEach {
     static constexpr std::string_view kAmount = "{amount}";
     // Whether they are factors (the game's own is 1, not an addition of 0): lines of one label then give the same ones.
     bool multiplies() const { return !amounts.empty() && amounts.front() == "1"; }
+    // With factors, "{add*10000}" among the arguments of a function that adds: what the factor chosen adds to a number the
+    // game counts in ten-thousandths (×1.5: 5000), less what this line gave before; "{add*-10000}" for one that lessens.
+    // One object's line only ("Lib>"). What the game adds by itself meanwhile (an armor put on) stays. A switch, without amounts=, adds the unit itself.
+    // The unit, or none for another word.
+    static std::optional<double> addedUnit(std::string_view word);
     std::optional<EachLoot> loot; // loot=<source>: the Auto loot page's, not a switch
     double nearMetres = 0;     // "near <m>": only the objects within that many metres of the character (0: all)
     // A tag line ("tag <label> <class> <tags>"): these gameplay tags, comma-separated, added to each object as loose
@@ -715,8 +763,9 @@ struct ManifestDetect : syntax::MarkSide {
         int min = 0, max = 255; // state
         std::string name;       // named: not empty; an object's name, or its class (several, '|'); several at a NumberedText path
         std::string tag;        // tagged: the name or array of names at the path is or holds it (or one of several, '|')
-        bool own = false;       // own: the field's value is not its class's default (a boss's name)
+        bool own = false;       // own: the field's value is not its class's default (a boss's name), or kTitle
     };
+    static constexpr std::string_view kTitle = "title"; // after `own`: the key its title is by has a text in the game
     std::string label;
     std::string objectClass;
     std::vector<Condition> conditions;
@@ -772,6 +821,7 @@ struct ManifestRecipes {
 //     summon Beasts /Game/Creatures/Wolf/CreatureDef_Wolf.CreatureDef_Wolf_C "Grey wolf" row Wolf
 struct ManifestSummon {
     static constexpr std::string_view kRowWord = "text:{row}"; // among the summoner's words: the line's row, given to the function
+    static constexpr std::string_view kNoPicture = "-";          // "row Wolf=-": a name only, for a creature the game has no picture of
     std::string group;
     std::string path;
     std::string title; // empty: from the path
@@ -1031,6 +1081,7 @@ struct Manifest : syntax::ManifestHeader {
     std::vector<std::uint32_t> lost; // read for another build (movedTo): what stands for the addresses not found there
     std::optional<ManifestArtwork> artwork;
     std::vector<ManifestWorldMap> worldMaps; // the Map tab's layers, in the order of their lines
+    ManifestWorldMap everyMap; // what the map lines before the first worldmap say of every one: its name's key, numbered places, travel
     std::optional<ManifestMarker> marker;
     // Where the game shows its version, when its project's version is left as made ("1.0.0.0"): a text or string field
     // of an object, "Class:ObjectName" and the field ("gameversion TextBlock:VersionLabel Text"); its last word with a digit.
@@ -1075,9 +1126,10 @@ struct Manifest : syntax::ManifestHeader {
     std::optional<ManifestCall> unsummon;
     std::vector<ManifestSummon> summons;
     struct SummonTable {
-        std::string path;    // the DataTable's object path
-        std::string picture; // its rows' soft texture field
-        std::string name;    // its rows' text field
+        std::string path;    // the DataTable's object path; "-", a game without one: the two below are patterns, {} the line's row
+        std::string picture; // its rows' soft texture field; or a texture's path ("/Game/UI/Beast_{}")
+        std::string name;    // its rows' text field; or a localization key ("ST_Game:beast_{}_name")
+        bool byPattern() const { return path == "-"; }
     };
     std::optional<SummonTable> summonTable;
     // order lines: the Player page's rows by their English text, in the order they are shown (within the values shown,

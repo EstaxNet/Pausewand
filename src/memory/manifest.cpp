@@ -23,6 +23,8 @@
 
 namespace xm::memory {
 
+using syntax::takeOption;
+
 std::optional<TableField> tableFieldOf(std::string_view word); // below, with the raise lines
 
 namespace {
@@ -1496,18 +1498,6 @@ std::string startPatchesError(const StartPatches& lines)
         if (!lines.baseOf(patch))
             return std::format("patch {}: no base line named {}", patch.label, patch.place.base);
     return patchesError(lines.patches, lines.bases);
-}
-
-// The option `name=`'s text, taken out of the words; none when it is missing.
-std::optional<std::string> takeOption(std::vector<std::string>& words, std::string_view name)
-{
-    const std::string prefix = std::string(name) + "=";
-    const auto at = std::ranges::find_if(words, [&](const std::string& word) { return word.starts_with(prefix); });
-    if (at == words.end())
-        return std::nullopt;
-    std::string value = at->substr(prefix.size());
-    words.erase(at);
-    return value;
 }
 
 // The hexadecimal option `name=`, taken out of the words; none when it is missing or no number.
